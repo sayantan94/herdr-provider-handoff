@@ -140,7 +140,69 @@ def active_claude_transcript(pid):
     return validated_path("claude", session, str(path))
 
 
-def active_codex_transcript(pid):
+def daemon_codex_transcript(terminal, processes):
+    """Match a daemon-owned rollout to the foreground terminal without guessing by date."""
+    if not isinstance(terminal, str) or not re.fullmatch(r"t[a-z0-9]+", terminal):
+        return None
+    root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    locks = root / "thread-writer-locks"
+    if not locks.is_dir():
+        return None
+    hc = shutil.which("hc") or str(Path.home() / ".local/bin/hc")
+    def output(*args):
+        return subprocess.check_output(args, text=True, timeout=1, stderr=subprocess.DEVNULL)
+
+    info = json.loads(output(hc, "get", terminal, "--json"))
+    foreground = info.get("foreground") or {}
+    if info.get("pid") != processes[0] or foreground.get("pid", info["pid"]) not in processes:
+        return None
+    cwd = foreground.get("cwd") or info.get("cwd")
+    if not cwd:
+        return None
+    # Read locks and rollouts in one snapshot. Other Codex installations
+    # may be running at the same time with distinct CODEX_HOME directories.
+    opened = output("lsof", "-w", "-Fn", "-c", "codex")
+    ids = {Path(line[1:]).stem for line in opened.splitlines()
+           if line.startswith("n/") and line.endswith(".lock") and Path(line[1:]).parent == locks}
+    if not ids:
+        return None
+    candidates = set()
+    for line in opened.splitlines():
+        if not line.startswith("n/") or not line.endswith(".jsonl"):
+            continue
+        path = Path(line[1:])
+        if not path.name.startswith("rollout-") or not path.is_relative_to(root / "sessions"):
+            continue
+        with path.open("rb") as file:
+            meta = json.loads(file.readline(65536)).get("payload", {})
+        if meta.get("id") in ids and meta.get("cwd") == cwd:
+            candidates.add(validated_path("codex", meta["id"], str(path)))
+    if len(candidates) != 1:
+        return None
+
+    # A folder match alone could belong to another client. Require a recent
+    # assistant passage on the selected terminal as independent confirmation.
+    def compact(text):
+        return re.sub(r"[^\w]", "", text.casefold())
+
+    screen = compact(output(hc, "read", terminal, "--lines", "100"))
+    path = candidates.pop()
+    with path.open("rb") as file:
+        size = os.fstat(file.fileno()).st_size
+        file.seek(max(0, size - MAX_SCAN))
+        for line in reversed(file.read(MAX_SCAN).splitlines()):
+            try:
+                message = visible_message("codex", json.loads(line))
+            except (ValueError, AttributeError, TypeError):
+                continue
+            if message and message[0] == "assistant":
+                text = compact(message[1])
+                if any(text[i:i+80] in screen for i in range(0, len(text) - 79, 40)):
+                    return path
+    return None
+
+
+def active_codex_transcript(pid, terminal=None):
     """Recover an already-running Codex session from its open rollout file."""
     if type(pid) is not int or pid < 1:
         raise ValueError("Invalid Codex terminal process.")
@@ -164,8 +226,15 @@ def active_codex_transcript(pid):
         Path(line[1:]) for line in opened.stdout.splitlines() if line.startswith("n/")
         and Path(line[1:]).name.startswith("rollout-") and line.endswith(".jsonl")
     }
+    if not matches and terminal:
+        try:
+            path = daemon_codex_transcript(terminal, processes)
+            if path:
+                return path
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
     if len(matches) != 1:
-        raise ValueError("Couldn't identify one active Codex transcript. Resume Codex to register it.")
+        raise ValueError("Could not verify this Codex conversation. Resume it in this tab and try again.")
     return matches.pop()
 
 
@@ -293,7 +362,7 @@ def snapshot(session, previous=None, paired=False, claude_target=None):
     if provider == "claude" and "lookup_pid" in session:
         path = active_claude_transcript(session["lookup_pid"])
     elif recovering:
-        path = active_codex_transcript(session["lookup_pid"])
+        path = active_codex_transcript(session["lookup_pid"], session.get("terminal"))
     else:
         path = validated_path(provider, session["session"], session["path"])
         if provider == "claude" and "pid" in session:

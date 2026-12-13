@@ -1,6 +1,6 @@
 # Claude Code ↔ Codex for Herdr
 
-**v1.2.0** · macOS and Linux · Local terminals
+**v1.3.0** · macOS and Linux · Local terminals
 
 Keep one Claude Code tab and one Codex tab for the same task. Switch back and forth with **⌘ Shift A** on macOS or **Ctrl Shift A** on Linux.
 
@@ -31,8 +31,10 @@ To update, run `git pull --ff-only` and then `python3 install.py` from the repos
 
 | Agent | Other choices |
 | --- | --- |
-| Claude Code | Manual approvals, Plan only, Accept edits, Auto mode |
-| Codex | Read-only, Workspace write, Workspace write with automatic review |
+| Claude Code | Manual approvals, Plan only, Accept edits, Auto mode, Skip permissions |
+| Codex | Read-only, Workspace write, Workspace write with automatic review, YOLO |
+
+**Unrestricted modes require confirmation each time.** Codex YOLO (`--yolo`) disables sandboxing and approvals. Claude Code’s Skip permissions (`--dangerously-skip-permissions`) bypasses permission checks. Use these only in an isolated environment you trust.
 
 Codex’s read-only and workspace-write options use on-request approvals. Available modes depend on the installed CLI and your organization’s settings.
 
@@ -62,6 +64,8 @@ flowchart TD
 Herdr stores the pair and transcript positions in terminal labels. Each agent keeps its own history. The mod skips context that came from the paired agent. Closing both terminals ends the pairing. Tabs created before v1.1.0 start unpaired.
 
 **What gets shared** — The destination agent receives a text excerpt of up to about 8 KiB. Long messages may be shortened. Attachments, tool output, and provider-specific state stay in the original session.
+
+For Codex tabs without a registered transcript, the mod checks for an open rollout file. If a shared Codex service owns it, the mod checks for a single active transcript in the working directory and matches recent assistant text against the tab locally. Terminal screen text is never added to the handoff.
 
 ## Troubleshooting
 

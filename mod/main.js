@@ -15,12 +15,16 @@ const permissions = {
     { title: "Plan only", args: ["--permission-mode", "plan"] },
     { title: "Accept edits", args: ["--permission-mode", "acceptEdits"] },
     { title: "Auto mode", args: ["--permission-mode", "auto"] },
+    { title: "Skip permissions", args: ["--dangerously-skip-permissions"],
+      warning: "Claude Code can edit files and run commands without permission checks." },
   ],
   codex: [
     configured,
     { title: "Read-only", args: ["--sandbox", "read-only", "--ask-for-approval", "on-request"] },
     { title: "Workspace write", args: ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"] },
     { title: "Workspace write · Auto review", args: ["--approve-for-me"] },
+    { title: "YOLO · Full access", args: ["--yolo"],
+      warning: "Codex can run commands without sandboxing or approval prompts." },
   ],
 };
 const sessionLabel = "herdr.handoff.session";
@@ -123,7 +127,7 @@ export default class Handoff extends View {
       if (!Number.isInteger(lookupPid) || lookupPid < 1) {
         return { error: "Herdr could not identify the running process. Resume the session and try again." };
       }
-      label = JSON.stringify({ provider, lookup_pid: lookupPid });
+      label = JSON.stringify({ provider, lookup_pid: lookupPid, terminal: terminal.address });
     }
     const folder = terminal.foreground?.cwd ?? terminal.cwd ?? source.cwd;
     if (!folder) return { error: "Herdr could not determine this session’s working directory." };
@@ -275,13 +279,25 @@ export default class Handoff extends View {
 
   permissionMenu() {
     const { destination, fork, label, folder } = this.pending;
-    const modes = permissions[destination];
+    const options = permissions[destination];
+    const danger = this.pending.danger;
+    const modes = danger ? [{ title: "Go back" }, { title: "Confirm " + danger.title }] : options;
     const t = theme();
     const back = cx => {
-      this.pending = null;
+      if (danger) {
+        this.pending.danger = null;
+        this.modeIndex = 0;
+      } else this.pending = null;
       cx.notify();
     };
     const choose = (index, cx) => {
+      if (danger && index === 0) return back(cx);
+      if (!danger && modes[index].warning) {
+        this.pending.danger = modes[index];
+        this.modeIndex = 0;
+        cx.notify();
+        return;
+      }
       const input = this.prepare();
       this.pending = null;
       if (input.label !== label || input.destination !== destination || input.folder !== folder) {
@@ -289,7 +305,7 @@ export default class Handoff extends View {
         cx.notify();
         return;
       }
-      this.submit(cx, fork, modes[index].args);
+      this.submit(cx, fork, (danger || modes[index]).args);
     };
     return v_flex().id("handoff-permissions").track_focus(this.handle).w_full().p(5)
       .bg(t.popover).text_color(t.foreground).text_size(12.8)
@@ -309,6 +325,7 @@ export default class Handoff extends View {
         .child(div().flex_1().child(`${titles[destination]} permissions`))
         .child(div().text_size(11).child("Esc")))
       .child(div().h(1).mx(7).my(4).bg(t.border))
+      .when(Boolean(danger), el => el.child(div().px(9).py(7).text_color(t.foreground).child(danger.warning)))
       .children(modes.map((mode, i) => h_flex().id(`permission-${i}`).px(9).h(31).rounded(7)
         .items_center().cursor_pointer().bg(i === this.modeIndex ? t.selected : t.popover)
         .hover(style => style.bg(t.hover)).on_click((_, cx) => choose(i, cx))

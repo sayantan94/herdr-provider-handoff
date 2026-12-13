@@ -90,6 +90,20 @@ test("pair, return, retry, fork and resume", async t => {
       view.render();
       for (let i = 0; i < mode; i++) onKey({key:"down"}, cx);
       onKey({key:"enter"}, cx);
+      if (view.pending?.danger) {
+        assert.equal(launches.length, before);
+        assert.equal(view.modeIndex, 0);
+        view.render();
+        onKey({key:"enter"}, cx);
+        assert.equal(launches.length, before);
+        assert.equal(view.pending.danger, null);
+        view.render();
+        for (let i = 0; i < mode; i++) onKey({key:"down"}, cx);
+        onKey({key:"enter"}, cx);
+        view.render();
+        onKey({key:"down"}, cx);
+        onKey({key:"enter"}, cx);
+      }
       await submitted;
       assert.ok(!view.error, view.error);
       assert.equal(launches.length, before + 1);
@@ -143,4 +157,8 @@ test("pair, return, retry, fork and resume", async t => {
   b.state = "finished";
   await swap(tabs.get("t4"),false,3);
   assert.deepEqual(launches[3],["codex","resume","new1","--approve-for-me"]);
+  await swap(tabs.get("t4"),true,4);
+  assert.equal(launches[4][1], "--yolo");
+  await swap(tabs.get("t5"),true,5);
+  assert.equal(launches[5][1], "--dangerously-skip-permissions");
 });

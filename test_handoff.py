@@ -199,3 +199,27 @@ class HandoffTest(unittest.TestCase):
              patch.object(handoff.subprocess, "run") as core:
             handoff.record("claude")
             core.assert_not_called()
+
+    def test_shared_codex_daemon_requires_unique_project_and_visible_message(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict("os.environ", CODEX_HOME=root):
+            home = Path(root)
+            locks = home / "thread-writer-locks"
+            locks.mkdir()
+            (home / "sessions").mkdir()
+            paths = []
+            text = "This response belongs to the active terminal and contains enough words for a reliable match against the latest visible output."
+            for name in ("one", "two"):
+                path = home / "sessions" / f"rollout-now-{name}.jsonl"
+                meta = dict(type="session_meta", payload=dict(id=name, cwd="/project"))
+                reply = dict(type="response_item", payload=dict(type="message", role="assistant", content=text))
+                path.write_text(json.dumps(meta) + "\n" + json.dumps(reply) + "\n")
+                paths.append(path)
+            info = json.dumps(dict(pid=1, foreground=dict(pid=2, cwd="/project")))
+            holders = f"p10\nn{locks}/one.lock\nn{locks}/two.lock\n"
+            def recover(files, screen):
+                replies = [info, holders + "".join(f"n{p}\n" for p in files), screen]
+                with patch.object(handoff.subprocess, "check_output", side_effect=replies):
+                    return handoff.daemon_codex_transcript("t1", [1, 2])
+            self.assertEqual(recover(paths[:1], text), paths[0])
+            self.assertIsNone(recover(paths[:1], "Another conversation"))
+            self.assertIsNone(recover(paths, text))
