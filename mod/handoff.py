@@ -78,6 +78,32 @@ def record(provider):
                    capture_output=True, check=True, timeout=2)
 
 
+def active_claude_transcript(pid):
+    """Match a running Claude process to its own project and session."""
+    if type(pid) is not int or pid < 1:
+        raise ValueError("Invalid Claude terminal process.")
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    try:
+        info = json.loads((root / "sessions" / f"{pid}.json").read_text())
+        if info["pid"] != pid or not os.path.isabs(info["cwd"]):
+            raise ValueError
+        # Reject stale registry files left behind when a PID was reused.
+        if info.get("procStart") and sys.platform == "darwin":
+            start = subprocess.check_output(
+                ["ps", "-p", str(pid), "-o", "lstart="],
+                env=dict(os.environ, TZ="UTC", LC_ALL="C"), text=True, timeout=1,
+            )
+            if start.split() != info["procStart"].split():
+                raise ValueError
+        # Preserve the original spelling of symlinked project directories.
+        project = re.sub(r"[^a-zA-Z0-9]", "-", info["cwd"])
+        session = info["sessionId"]
+        path = root / "projects" / project / f"{session}.jsonl"
+        return validated_path("claude", session, str(path))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        raise ValueError("Could not match this tab to a Claude session. Resume Claude Code and try again.") from error
+
+
 def active_codex_transcript(pid):
     """Recover an already-running Codex session from its open rollout file."""
     if type(pid) is not int or pid < 1:
@@ -223,7 +249,9 @@ def read_prompt(marker):
     session = json.loads(marker)
     provider = session["provider"]
     recovering = provider == "codex" and "lookup_pid" in session
-    if recovering:
+    if provider == "claude" and "lookup_pid" in session:
+        path = active_claude_transcript(session["lookup_pid"])
+    elif recovering:
         path = active_codex_transcript(session["lookup_pid"])
     else:
         path = validated_path(provider, session["session"], session["path"])

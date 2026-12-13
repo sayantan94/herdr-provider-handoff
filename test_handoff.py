@@ -91,3 +91,34 @@ class HandoffTest(unittest.TestCase):
             with patch.object(handoff.subprocess, "run", side_effect=[listing, opened]):
                 prompt = handoff.read_prompt('{"provider":"codex","lookup_pid":42}')
             self.assertIn("Continue the task", prompt)
+
+    def test_existing_claude_tab_uses_registered_project(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", CLAUDE_CONFIG_DIR=directory):
+            root = Path(directory)
+            (root / "sessions").mkdir()
+            registry = root / "sessions/42.json"
+            registry.write_text(json.dumps(dict(pid=42, sessionId="session", cwd="/my project")))
+            for name in ("-my-project", "-other"):
+                project = root / "projects" / name
+                project.mkdir(parents=True)
+                (project / "session.jsonl").write_text(json.dumps(dict(type="user", message=dict(content=name))))
+            marker = '{"provider":"claude","lookup_pid":42}'
+            prompt = handoff.read_prompt(marker)
+            self.assertIn("-my-project", prompt)
+            self.assertNotIn("-other", prompt)
+            registry.write_text(json.dumps(dict(pid=43, sessionId="session", cwd="/my project")))
+            with self.assertRaisesRegex(ValueError, "Resume Claude"):
+                handoff.read_prompt(marker)
+
+    def test_clean_install_only_registers_handoff_once(self):
+        import install
+        import shlex
+        for provider in ("claude", "codex"):
+            config = {}
+            install.add_hook(config, provider)
+            install.add_hook(config, provider)
+            self.assertEqual(list(config["hooks"]), ["SessionStart"])
+            group, = config["hooks"]["SessionStart"]
+            hook, = group["hooks"]
+            self.assertEqual(shlex.split(hook["command"])[1:],
+                             [str(install.MOD / "handoff.py"), "record", provider])

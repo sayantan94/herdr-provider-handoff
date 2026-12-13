@@ -84,12 +84,16 @@ def main():
     bindings.setdefault(SHORTCUT, ACTION)
     if bindings[SHORTCUT] == ACTION and bindings.get(PREVIOUS_SHORTCUT) == ACTION:
         del bindings[PREVIOUS_SHORTCUT]
+    version = read_object(ROOT / "mod/mod.json")["version"]
     for name in ("mod.json", "main.js", "handoff.py"):
-        write_atomic(MOD / name, (ROOT / "mod" / name).read_bytes())
+        data = (ROOT / "mod" / name).read_bytes()
+        if name == "main.js":
+            data = data.replace(b'"__MOD_VERSION__"', json.dumps(version).encode())
+        write_atomic(MOD / name, data)
     for provider, config in configs.items():
         write_object(config, provider_settings[provider])
     write_object(keys_path, keys)
-    print(f"Installed {NAME} in {MOD}")
+    print(f"Installed {NAME} v{version} in {MOD}")
     print(f"Shortcut: {SHORTCUT}" if bindings[SHORTCUT] == ACTION else "Open the switcher from the command palette.")
 
 

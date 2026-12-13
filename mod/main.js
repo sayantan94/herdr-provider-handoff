@@ -5,6 +5,7 @@ import {
   props, run, spaces, terminals, theme,
 } from "herdr";
 
+const version = "__MOD_VERSION__";
 const titles = { claude: "Claude Code", codex: "Codex" };
 const sessionLabel = "herdr.handoff.session";
 const launchLabel = "herdr.handoff.launch";
@@ -61,10 +62,11 @@ export default class Handoff extends View {
     try { session = JSON.parse(label ?? "null"); } catch { session = null; }
     const pid = terminal.foreground?.pid ?? terminal.pid;
     if (session?.provider !== provider || session?.pid !== pid) {
-      if (provider !== "codex" || !Number.isInteger(terminal.pid)) {
-        return { error: "Start or resume this session after installing the mod, then try again." };
+      const lookupPid = provider === "claude" ? pid : terminal.pid;
+      if (!Number.isInteger(lookupPid) || lookupPid < 1) {
+        return { error: "Herdr could not identify the running process. Resume the session and try again." };
       }
-      label = JSON.stringify({ provider, lookup_pid: terminal.pid });
+      label = JSON.stringify({ provider, lookup_pid: lookupPid });
     }
     const folder = terminal.foreground?.cwd ?? terminal.cwd ?? source.cwd;
     if (!folder) return { error: "Herdr could not determine this session’s working directory." };
@@ -148,7 +150,8 @@ export default class Handoff extends View {
         ? `${titles[input.provider]} → ${titles[input.destination]}`
         : "Switch Claude Code ↔ Codex"))
       .child(div().text_size(12.5).text_color(t.muted).child(description))
-      .child(h_flex().justify_end().gap(8)
+      .child(h_flex().items_center().gap(8)
+        .child(div().flex_1().text_size(11).text_color(t.muted).child(`v${version}`))
         .child(button("handoff-cancel", "Close", false, () => closeOverlay(props().overlay)))
         .when(this.busy, el => el.child(div().text_size(12.5).text_color(t.muted).child("Preparing tab…")))
         .when(ready, el => el.child(button("handoff-continue", empty ? `Start ${titles[input.destination]}` : `Continue in ${titles[input.destination]}`, true,
