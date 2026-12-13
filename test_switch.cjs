@@ -30,7 +30,15 @@ test("pair, return, retry, fork and resume", async t => {
       : { type: "event_msg", payload: { type: "user_message", message: text } };
     fs.appendFileSync(path, JSON.stringify(entry) + "\n");
   }
+  let onKey;
+  function element() {
+    return new Proxy({}, {get: (target, key) => function(value) {
+      if (key === "on_key_down") onKey = value;
+      return this;
+    }});
+  }
   const api = {
+    theme: () => ({}), div:element, svg:element, h_flex:element, v_flex:element,
     View: class {}, spaces: () => [{id: "space", name:"Workspace", tabs: [...tabs.keys()].map(id => ({
       id, named:true, name:id === "t1" ? "Review design" : id,
     }))}], terminals: () => [...tabs.values()],
@@ -47,7 +55,7 @@ test("pair, return, retry, fork and resume", async t => {
       else if (cmd === "run") {
         const argv = args.slice(args.indexOf("--") + 1);
         launches.push(argv);
-        result = add(argv[0], argv[2] || "new" + tabs.size, argv.at(-1).startsWith("Continue") ? argv.at(-1) : "");
+        result = add(argv[0], ["resume","--resume"].includes(argv[1]) ? argv[2] : "new" + tabs.size, argv.at(-1).startsWith("Continue") ? argv.at(-1) : "");
       } else if (cmd === "send") {
         assert.deepEqual(args.slice(0,3), ["--json","--if","idle"]);
         if (rejectSend) return { code:10, stderr:"" };
@@ -62,13 +70,34 @@ test("pair, return, retry, fork and resume", async t => {
   const source = fs.readFileSync("mod/main.js","utf8").replace(/^[\s\S]*?const version/, "const version")
     .replace("export default class", "return class");
   const Switcher = Function(...Object.keys(api), source)(...Object.values(api));
-  async function swap(tab, fork = false) {
+  async function swap(tab, fork = false, mode = null) {
     const view = new Switcher();
     view.source = {terminal:tab.address, space:"space"};
-    await view.switchAgent(view.prepare(), fork, {});
+    const before = launches.length;
+    let submitted;
+    const cx = {notify() {}, stop_propagation() {}, spawn(fn) { submitted = fn(cx); }};
+    await view.switchAgent(view.prepare(), fork, cx);
+    assert.equal(launches.length, before);
+    assert.equal(Boolean(view.pending), mode !== null);
+    if (view.pending) {
+      assert.equal(view.modeIndex, 0);
+      assert.equal(view.pending.fork, fork);
+      view.render();
+      onKey({key:"escape"}, cx);
+      assert.equal(view.pending, null);
+      assert.equal(launches.length, before);
+      await view.switchAgent(view.prepare(), fork, cx);
+      view.render();
+      for (let i = 0; i < mode; i++) onKey({key:"down"}, cx);
+      onKey({key:"enter"}, cx);
+      await submitted;
+      assert.ok(!view.error, view.error);
+      assert.equal(launches.length, before + 1);
+    }
   }
   const a = add("claude","first","Initial request");
-  await swap(a);
+  await swap(a, false, 1);
+  assert.deepEqual(launches[0].slice(1,-1), ["--sandbox","read-only","--ask-for-approval","on-request"]);
   assert.deepEqual(actions.at(-1), ["tab.rename", {id:"t2", name:"Review design"}]);
   const b = tabs.get("t2");
   append(b,"Codex work");
@@ -102,15 +131,16 @@ test("pair, return, retry, fork and resume", async t => {
   const titled = new withTitle();
   titled.source = {terminal:b.address, space:"space"};
   assert.equal(titled.prepare().name,"Improve billing page");
-  await swap(b,true);
+  await swap(b,true,2);
+  assert.deepEqual(launches[1].slice(1,-1), ["--permission-mode","plan"]);
   assert.deepEqual(actions.at(-1), ["tab.rename", {id:"t3", name:"Claude Code"}]);
   assert.equal(b.labels[pair],beforeFork);
   assert.equal(tabs.get("t3").labels[pair],undefined);
   assert.match(launches[1].at(-1), /Initial request/);
   a.state = "finished";
-  await swap(b);
+  await swap(b,false,0);
   assert.deepEqual(launches[2],["claude","--resume","first"]);
   b.state = "finished";
-  await swap(tabs.get("t4"));
-  assert.deepEqual(launches[3],["codex","resume","new1"]);
+  await swap(tabs.get("t4"),false,3);
+  assert.deepEqual(launches[3],["codex","resume","new1","--approve-for-me"]);
 });

@@ -7,6 +7,22 @@ import {
 
 const version = "__MOD_VERSION__";
 const titles = { claude: "Claude Code", codex: "Codex" };
+const configured = { title: "Use configured defaults", args: [] };
+const permissions = {
+  claude: [
+    configured,
+    { title: "Manual approvals", args: ["--permission-mode", "manual"] },
+    { title: "Plan only", args: ["--permission-mode", "plan"] },
+    { title: "Accept edits", args: ["--permission-mode", "acceptEdits"] },
+    { title: "Auto mode", args: ["--permission-mode", "auto"] },
+  ],
+  codex: [
+    configured,
+    { title: "Read-only", args: ["--sandbox", "read-only", "--ask-for-approval", "on-request"] },
+    { title: "Workspace write", args: ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"] },
+    { title: "Workspace write · Auto review", args: ["--approve-for-me"] },
+  ],
+};
 const sessionLabel = "herdr.handoff.session";
 const launchLabel = "herdr.handoff.launch";
 const pairLabel = "herdr.handoff.pair";
@@ -84,6 +100,7 @@ export default class Handoff extends View {
     this.emptyLabel = null;
     this.emptyFork = false;
     this.fork = false;
+    this.pending = null;
   }
 
   prepare() {
@@ -116,7 +133,7 @@ export default class Handoff extends View {
     return { label, folder, provider, name, pair: parse(terminal.labels?.[pairLabel]), destination: provider === "claude" ? "codex" : "claude" };
   }
 
-  async switchAgent(input, fork, cx) {
+  async switchAgent(input, fork, cx, modeArgs = null) {
     const { destination, provider, label, folder } = input;
     const address = this.source.terminal;
     const source = await inspect(address);
@@ -159,6 +176,14 @@ export default class Handoff extends View {
       cx.notify();
       return;
     }
+    if (!live && modeArgs === null) {
+      this.pending = { destination, fork, label, folder };
+      this.modeIndex = 0;
+      this.busy = false;
+      cx.notify();
+      return;
+    }
+    if (live && modeArgs !== null) throw new Error("The paired tab is running again. Switch to it to keep its permissions.");
     const current = endpoint(source, provider);
     current.cursor = cursor ?? self?.cursor;
     current.session = cursor?.session ?? current.session ?? self?.session;
@@ -187,6 +212,7 @@ export default class Handoff extends View {
         if (!/^[a-zA-Z0-9_-]{1,128}$/.test(resume) || resume.startsWith("-")) throw new Error("Invalid saved session ID.");
         args.push(destination === "claude" ? "--resume" : "resume", resume);
       }
+      args.push(...modeArgs);
       if (task) args.push(task);
       const launch = await hc(["run", "--json", "--bg", "--cwd", folder,
         ...(fork ? ["--no-parent"] : ["--parent", address, "--outlive-parent"]), "--no-notify",
@@ -229,7 +255,7 @@ export default class Handoff extends View {
     closeOverlay(props().overlay);
   }
 
-  submit(cx, fork = false) {
+  submit(cx, fork = false, modeArgs = null) {
     if (this.busy) return;
     const input = this.prepare();
     if (input.error) return;
@@ -238,7 +264,7 @@ export default class Handoff extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await this.switchAgent(input, fork, cx);
+        await this.switchAgent(input, fork, cx, modeArgs);
       } catch (error) {
         this.error = error.message ?? String(error);
         this.busy = false;
@@ -247,7 +273,51 @@ export default class Handoff extends View {
     });
   }
 
+  permissionMenu() {
+    const { destination, fork, label, folder } = this.pending;
+    const modes = permissions[destination];
+    const t = theme();
+    const back = cx => {
+      this.pending = null;
+      cx.notify();
+    };
+    const choose = (index, cx) => {
+      const input = this.prepare();
+      this.pending = null;
+      if (input.label !== label || input.destination !== destination || input.folder !== folder) {
+        this.error = "The source changed. Choose the action again.";
+        cx.notify();
+        return;
+      }
+      this.submit(cx, fork, modes[index].args);
+    };
+    return v_flex().id("handoff-permissions").track_focus(this.handle).w_full().p(5)
+      .bg(t.popover).text_color(t.foreground).text_size(12.8)
+      .on_key_down((event, cx) => {
+        if (event.key === "escape" || event.key === "left") back(cx);
+        else if (event.key === "enter") choose(this.modeIndex, cx);
+        else if (event.key === "up" || event.key === "down") {
+          this.modeIndex = (this.modeIndex + (event.key === "up" ? -1 : 1) + modes.length) % modes.length;
+          cx.notify();
+        } else return;
+        cx.stop_propagation();
+      })
+      .child(h_flex().id("permission-back").px(8).h(29).gap(6).items_center().rounded(7)
+        .cursor_pointer().hover(style => style.bg(t.hover)).text_color(t.muted)
+        .on_click((_, cx) => back(cx))
+        .child(svg("mods/workspace-chrome/chevron-left.svg").size(13))
+        .child(div().flex_1().child(`${titles[destination]} permissions`))
+        .child(div().text_size(11).child("Esc")))
+      .child(div().h(1).mx(7).my(4).bg(t.border))
+      .children(modes.map((mode, i) => h_flex().id(`permission-${i}`).px(9).h(31).rounded(7)
+        .items_center().cursor_pointer().bg(i === this.modeIndex ? t.selected : t.popover)
+        .hover(style => style.bg(t.hover)).on_click((_, cx) => choose(i, cx))
+        .child(div().flex_1().child(mode.title))
+        .child(div().text_size(11).text_color(t.dim).child(i === this.modeIndex ? "Enter" : ""))));
+  }
+
   render() {
+    if (this.pending) return this.permissionMenu();
     const input = this.prepare();
     const t = theme();
     const empty = input.label === this.emptyLabel;

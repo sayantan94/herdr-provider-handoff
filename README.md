@@ -1,6 +1,6 @@
 # Claude Code ↔ Codex for Herdr
 
-**v1.1.2** · macOS and Linux · Local terminals
+**v1.2.0** · macOS and Linux · Local terminals
 
 Keep one Claude Code tab and one Codex tab for the same task. Switch back and forth with **⌘ Shift A** on macOS or **Ctrl Shift A** on Linux.
 
@@ -23,6 +23,18 @@ To update, run `git pull --ff-only` and then `python3 install.py` from the repos
 1. Focus a local Claude Code or Codex tab.
 2. Press **⌘ Shift A** on macOS or **Ctrl Shift A** on Linux. You can also search for **Switch Claude Code ↔ Codex** in the command palette.
 3. Press **Enter** to switch, or use **↓** then **Enter** to fork into an independent tab. **Esc** closes the menu.
+4. When opening or resuming an agent, select a permission mode and press **Enter**. **Esc** returns to the action menu. Switching to a running tab keeps its existing permissions.
+
+### Permission modes
+
+**Use configured defaults** leaves the provider’s settings unchanged. Each launch starts with this option selected.
+
+| Agent | Other choices |
+| --- | --- |
+| Claude Code | Manual approvals, Plan only, Accept edits, Auto mode |
+| Codex | Read-only, Workspace write, Workspace write with automatic review |
+
+Codex’s read-only and workspace-write options use on-request approvals. Available modes depend on the installed CLI and your organization’s settings.
 
 New tabs inherit the original session name. The mod uses a custom tab name first, then the live session title. Without either, Herdr shows the destination agent and follows its live title. Switching back preserves any name you gave the paired tab.
 
@@ -37,11 +49,11 @@ New tabs inherit the original session name. The mod uses a custom tab name first
 ```mermaid
 flowchart TD
     A[Read the source transcript] --> B{Action}
-    B -->|Fork| C[Open an independent tab with an excerpt]
+    B -->|Fork| C[Choose permissions and open an independent tab]
     B -->|Switch| D{Paired tab available?}
     D -->|Yes| E[Focus the paired tab and send any new context when idle]
-    D -->|Closed with saved session ID| F[Resume the paired session with new context]
-    D -->|No saved pair or session ID| G[Open the other agent with a fresh excerpt]
+    D -->|Closed with saved session ID| F[Choose permissions and resume the paired session]
+    D -->|No saved pair or session ID| G[Choose permissions and open a new pair]
     E --> H[Save the position in the source transcript]
     F --> H
     G --> H
