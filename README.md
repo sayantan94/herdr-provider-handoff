@@ -2,9 +2,9 @@
 
 Start a task in Claude Code, ask Codex for a second opinion, then switch back with the new messages. Herdr keeps the same two tabs paired. Use **Fork** when you want to explore another approach independently.
 
-![Herdr demo showing Switch to Codex, workspace permissions, the return to Claude Code and an independent fork](media/handoff.gif)
+![Herdr demo showing pairing with Codex, workspace permissions, returning to Claude Code and visiting without sending](media/handoff.gif)
 
-**v1.3.1** · [Install](#install) · [Live switcher screenshot](media/switcher.png) · [Roadmap and related tools](ROADMAP.md)
+**v1.4.0** · [Install](#install) · [Switcher preview](media/switcher.png) · [Feature list and roadmap](ROADMAP.md)
 
 ## Install
 
@@ -24,21 +24,27 @@ To update, run `git pull --ff-only` and then `python3 install.py` from the repos
 
 1. Focus a local Claude Code or Codex tab.
 2. Press **⌘ Shift A** on macOS or **Ctrl Shift A** on Linux. You can also search for **Switch Claude Code ↔ Codex** in the command palette.
-3. Press **Enter** to switch, or use **↓** then **Enter** to fork into an independent tab. **Esc** closes the menu.
+3. Press **Enter** to switch, or use **↓** then **Enter** to fork into an independent tab. With a live pair, **↑** then **Enter** visits the other tab without sending. **Esc** closes the menu.
 4. When opening or resuming an agent, select a permission mode and press **Enter**. **Esc** returns to the action menu. Switching to a running tab keeps its existing permissions.
 
 <details>
 <summary>See the switcher in Herdr Desktop</summary>
 
-![Live Herdr switcher in a Codex tab named Fix checkout timeout, showing Switch to Claude Code and Fork into a separate tab](media/switcher.png)
+![Herdr switcher with a sample session showing Return to Claude Code, Fork and Visit without sending](media/switcher.png)
 
 </details>
 
 | Action | What happens |
 | --- | --- |
-| **Switch** for the first time | Opens the other agent in the same space and working directory and pairs the two tabs. |
-| **Switch** again | Returns to the paired tab with new messages since the last transfer from this side. If nothing changed, it just focuses the tab. |
+| **Pair with** | Opens the other agent in the same space and working directory and pairs the two tabs. |
+| **Return to** | Returns to the paired tab with new messages since the last transfer from this side. If nothing changed, it just focuses the tab. |
+| **Resume** | Reopens the saved conversation when the paired tab has closed and a session ID is available. |
+| **Visit without sending** | Focuses the paired tab without reading or sending the transcript. Any unsent messages remain available for the next handoff. |
 | **Fork** | Opens a separate tab with a fresh excerpt. The original pair stays linked. |
+
+If the destination is busy or waiting for input, visit it without sending or retry when it is idle. The mod checks the source pane again before transferring context.
+
+**Screen sharing** · Press **H** or click the session title in the main menu to hide it and detailed errors. The preference persists. This only affects the switcher. The terminal, tab labels and outgoing messages remain visible to their usual recipients.
 
 New tabs inherit the original session name. The mod uses a custom tab name first, then the live session title. Without either, Herdr shows the destination agent and follows its live title. Switching back preserves any name you gave the paired tab.
 
@@ -59,7 +65,8 @@ Codex’s read-only and workspace-write options use on-request approvals. Availa
 
 ```mermaid
 flowchart TD
-    A[Read the source transcript] --> B{Action}
+    A[Open the switcher] --> B{Action}
+    B -->|Visit| V[Focus the paired tab without reading messages]
     B -->|Fork| C[Choose permissions and open an independent tab]
     B -->|Switch| D{Paired tab available?}
     D -->|Yes| E[Focus the paired tab and send any new context when idle]

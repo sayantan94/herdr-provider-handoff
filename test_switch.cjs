@@ -30,7 +30,8 @@ test("pair, return, retry, fork and resume", async t => {
       : { type: "event_msg", payload: { type: "user_message", message: text } };
     fs.appendFileSync(path, JSON.stringify(entry) + "\n");
   }
-  let onKey;
+  let onKey, reads = 0, focus = { space:"space" };
+  const settings = new Map();
   function element() {
     return new Proxy({}, {get: (target, key) => function(value) {
       if (key === "on_key_down") onKey = value;
@@ -38,14 +39,16 @@ test("pair, return, retry, fork and resume", async t => {
     }});
   }
   const api = {
-    theme: () => ({}), div:element, svg:element, h_flex:element, v_flex:element,
+    shared: key => settings.get(key), setShared: (key, val) => settings.set(key, val),
+    theme: () => ({}), image:element, div:element, svg:element, h_flex:element, v_flex:element,
     View: class {}, spaces: () => [{id: "space", name:"Workspace", tabs: [...tabs.keys()].map(id => ({
       id, named:true, name:id === "t1" ? "Review design" : id,
     }))}], terminals: () => [...tabs.values()],
     panes: () => [...tabs.keys()].map(terminal => ({ terminal, tab:terminal })),
-    focused: () => ({space: "space"}), knownAgents: () => ["codex","claude"].map(key => ({key, installed:true, run:[key]})),
+    focused: () => focus, knownAgents: () => ["codex","claude"].map(key => ({key, installed:true, run:[key]})),
     appHome: () => folder, props: () => ({}), closeOverlay() {}, run: (...args) => actions.push(args),
     exec: (cmd, [, ...args]) => {
+      reads++;
       const result = spawnSync(cmd, ["mod/handoff.py", ...args], {encoding:"utf8"});
       return {code: result.status, stdout: result.stdout, stderr: result.stderr};
     },
@@ -110,10 +113,24 @@ test("pair, return, retry, fork and resume", async t => {
     }
   }
   const a = add("claude","first","Initial request");
+  const menu = new Switcher();
+  menu.source = { terminal:a.address, space:"space", tab:a.address };
+  assert.equal(menu.prepare().target.title,"Pair with Codex");
+  const keyCx = {notify(){}, stop_propagation(){}};
+  menu.render();
+  onKey({key:"h"},keyCx);
+  assert.equal(settings.get("herdr.handoff.hideTitle"), true);
+  menu.render();
+  onKey({key:"h"},keyCx);
+  assert.equal(settings.get("herdr.handoff.hideTitle"), false);
   await swap(a, false, 1);
   assert.deepEqual(launches[0].slice(1,-1), ["--sandbox","read-only","--ask-for-approval","on-request"]);
   assert.deepEqual(actions.at(-1), ["tab.rename", {id:"t2", name:"Review design"}]);
   const b = tabs.get("t2");
+  assert.equal(menu.prepare().target.title,"Return to Codex");
+  focus = { space:"space", tab:a.address, terminal:b.address };
+  assert.match(menu.prepare().error, /active pane changed/);
+  focus = { space:"space" };
   append(b,"Codex work");
   await swap(b);
   assert.equal(launches.length,1);
@@ -128,7 +145,23 @@ test("pair, return, retry, fork and resume", async t => {
   await assert.rejects(swap(a), /paired tab changed/);
   b.pid--;
   b.status.state = "working";
+  const priorReads = reads;
+  assert.equal(menu.prepare().target.reason,"Busy");
   await assert.rejects(swap(a),/busy/);
+  b.status.state = "blocked";
+  assert.equal(menu.prepare().target.reason,"Needs input");
+  menu.render();
+  let visit;
+  const visitCx = {...keyCx, spawn(fn){ visit = fn(visitCx); }};
+  onKey({key:"up"},visitCx);
+  menu.render();
+  onKey({key:"enter"},visitCx);
+  await visit;
+  assert.equal(menu.error,null);
+  assert.equal(reads,priorReads);
+  assert.equal(sends.length,1);
+  assert.equal(a.labels[pair],saved);
+  assert.deepEqual(actions.at(-1), ["pane.focus",{terminal:b.address}]);
   b.status.state = "idle";
   rejectSend = true;
   await assert.rejects(swap(a),/deliver/);
@@ -152,6 +185,8 @@ test("pair, return, retry, fork and resume", async t => {
   assert.equal(tabs.get("t3").labels[pair],undefined);
   assert.match(launches[1].at(-1), /Initial request/);
   a.state = "finished";
+  assert.equal(titled.prepare().target.title,"Resume Claude Code");
+  await assert.rejects(titled.switchAgent(titled.prepare(),false,{},null,true), /closed/);
   await swap(b,false,0);
   assert.deepEqual(launches[2],["claude","--resume","first"]);
   b.state = "finished";
