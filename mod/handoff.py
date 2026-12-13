@@ -12,6 +12,7 @@ from pathlib import Path
 
 
 LABEL = "herdr.handoff.session"
+LAUNCH_LABEL = "herdr.handoff.launch"
 MAX_SCAN = 2 * 1024 * 1024
 HEAD_SCAN = 256 * 1024
 MAX_HISTORY = 8 * 1024
@@ -65,15 +66,45 @@ def record(provider):
                             capture_output=True, text=True, check=True, timeout=2)
     info = json.loads(result.stdout)
     labels = info.get("labels") or {}
-    if not labels.get("herdr.space") or not labels.get("herdr.tab"):
+    desktop_tab = labels.get("herdr.space") and labels.get("herdr.tab")
+    if not desktop_tab and labels.get(LAUNCH_LABEL) != provider:
         return
-    pid = (info.get("foreground") or {}).get("pid")
+    pid = (info.get("foreground") or {}).get("pid") or info.get("pid")
     if not isinstance(pid, int) or pid < 1:
         return
     marker = json.dumps(dict(provider=provider, session=session, path=str(path), pid=pid),
                         ensure_ascii=False, separators=(",", ":"))
     subprocess.run([hc, "label", terminal, f"{LABEL}={marker}"], env=env,
                    capture_output=True, check=True, timeout=2)
+
+
+def active_codex_transcript(pid):
+    """Recover an already-running Codex session from its open rollout file."""
+    if type(pid) is not int or pid < 1:
+        raise ValueError("Invalid Codex terminal process.")
+    children = {}
+    try:
+        listing = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True,
+                                 text=True, check=True, timeout=1)
+        for line in listing.stdout.splitlines():
+            child, parent = map(int, line.split())
+            children.setdefault(parent, []).append(child)
+        processes = [pid]
+        for process in processes:
+            processes.extend(children.get(process, []))
+            if len(processes) > 64:
+                raise ValueError("Resume Codex to register its transcript with the mod.")
+        opened = subprocess.run(["lsof", "-w", "-Fn", "-p", ",".join(map(str, processes))],
+                                capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError("Resume Codex to register its transcript with the mod.") from error
+    matches = {
+        Path(line[1:]) for line in opened.stdout.splitlines() if line.startswith("n/")
+        and Path(line[1:]).name.startswith("rollout-") and line.endswith(".jsonl")
+    }
+    if len(matches) != 1:
+        raise ValueError("Couldn't identify one active Codex transcript. Resume Codex to register it.")
+    return matches.pop()
 
 
 def read_windows(file, size):
@@ -191,7 +222,11 @@ class History:
 def read_prompt(marker):
     session = json.loads(marker)
     provider = session["provider"]
-    path = validated_path(provider, session["session"], session["path"])
+    recovering = provider == "codex" and "lookup_pid" in session
+    if recovering:
+        path = active_codex_transcript(session["lookup_pid"])
+    else:
+        path = validated_path(provider, session["session"], session["path"])
     history = History()
     flags = os.O_RDONLY | os.O_NONBLOCK
     try:
@@ -202,6 +237,12 @@ def read_prompt(marker):
         meta = os.fstat(file.fileno())
         if not stat.S_ISREG(meta.st_mode):
             raise ValueError("The provider transcript is not a regular file.")
+        if recovering:
+            metadata = json.loads(file.readline(65536))
+            if metadata.get("type") != "session_meta":
+                raise ValueError("Codex did not report session metadata in this transcript.")
+            validated_path("codex", metadata.get("payload", {}).get("id"), str(path))
+            file.seek(0)
         history.omitted = meta.st_size > MAX_SCAN
         for window in read_windows(file, meta.st_size):
             for raw in window.splitlines():

@@ -1,4 +1,6 @@
+import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,3 +63,31 @@ class HandoffTest(unittest.TestCase):
             path.touch()
             with self.assertRaises(handoff.NoHistoryError):
                 handoff.read_prompt(marker)
+
+    def test_child_session_registers_before_becoming_a_desktop_tab(self):
+        payload = dict(hook_event_name="SessionStart", session_id="session",
+                       transcript_path="/tmp/rollout-now-session.jsonl")
+        core_reply = subprocess.CompletedProcess([], 0, stdout=json.dumps(dict(
+            pid=123, labels={handoff.LAUNCH_LABEL: "codex"},
+        )))
+        with patch.dict("os.environ", HC_TERMINAL_SOCKET="/tmp/hc.sock", HC_TERMINAL_ID="t5", clear=True), \
+             patch("sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode()))), \
+             patch.object(handoff.subprocess, "run", return_value=core_reply) as core:
+            handoff.record("codex")
+        command = core.call_args.args[0]
+        self.assertEqual(command[1:3], ["label", "t5"])
+        self.assertEqual(json.loads(command[-1].split("=", 1)[1])["pid"], 123)
+
+    def test_existing_codex_tab_recovers_open_rollout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rollout-now-session.jsonl"
+            records = [
+                dict(type="session_meta", payload=dict(id="session")),
+                dict(type="event_msg", payload=dict(type="user_message", message="Continue the task")),
+            ]
+            path.write_text("".join(json.dumps(item) + "\n" for item in records))
+            listing = subprocess.CompletedProcess([], 0, stdout="42 7\n43 42\n")
+            opened = subprocess.CompletedProcess([], 0, stdout=f"p43\nn{path}\n")
+            with patch.object(handoff.subprocess, "run", side_effect=[listing, opened]):
+                prompt = handoff.read_prompt('{"provider":"codex","lookup_pid":42}')
+            self.assertIn("Continue the task", prompt)

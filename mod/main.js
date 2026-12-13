@@ -7,6 +7,7 @@ import {
 
 const titles = { claude: "Claude Code", codex: "Codex" };
 const sessionLabel = "herdr.handoff.session";
+const launchLabel = "herdr.handoff.launch";
 const noHistory = 3;
 
 export default class Handoff extends View {
@@ -32,11 +33,15 @@ export default class Handoff extends View {
     if (provider !== "claude" && provider !== "codex") {
       return { error: "Focus a running Claude Code or Codex session first." };
     }
-    const label = terminal.labels?.[sessionLabel];
+    let label = terminal.labels?.[sessionLabel];
     let session;
     try { session = JSON.parse(label ?? "null"); } catch { session = null; }
-    if (session?.provider !== provider || session?.pid !== terminal.foreground?.pid) {
-      return { error: "Start or resume this session after installing the mod, then try again." };
+    const pid = terminal.foreground?.pid ?? terminal.pid;
+    if (session?.provider !== provider || session?.pid !== pid) {
+      if (provider !== "codex" || !Number.isInteger(terminal.pid)) {
+        return { error: "Start or resume this session after installing the mod, then try again." };
+      }
+      label = JSON.stringify({ provider, lookup_pid: terminal.pid });
     }
     const folder = terminal.foreground?.cwd ?? terminal.cwd ?? source.cwd;
     if (!folder) return { error: "Herdr could not determine this session’s working directory." };
@@ -78,6 +83,7 @@ export default class Handoff extends View {
         // Launch directly so an interactive shell's startup cannot consume the agent command.
         const launch = await hc(["run", "--json", "--bg", "--cwd", folder,
           "--parent", this.source.terminal, "--outlive-parent", "--no-notify",
+          "--label", `${launchLabel}=${destination}`,
           "--", ...target.run, ...(task ? [task] : [])]);
         if (launch.code !== 0) throw new Error(launch.stderr.trim() || `Could not start ${titles[destination]}.`);
         const started = JSON.parse(launch.stdout);
