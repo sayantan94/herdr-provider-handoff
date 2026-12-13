@@ -4,7 +4,7 @@ Start a task in Claude Code, ask Codex for a second opinion, then switch back wi
 
 ![Herdr demo showing Switch to Codex, workspace permissions, the return to Claude Code and an independent fork](media/handoff.gif)
 
-**v1.3.1** · [Install](#install) · [Live switcher screenshot](media/switcher.png)
+**v1.3.1** · [Install](#install) · [Live switcher screenshot](media/switcher.png) · [Roadmap and related tools](ROADMAP.md)
 
 ## Install
 
