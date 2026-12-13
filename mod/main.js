@@ -218,7 +218,7 @@ export default class Handoff extends View {
     const result = await exec("python3", [path, "snapshot", JSON.stringify({
       session: JSON.parse(label), previous: paired ? self.cursor : null, paired,
       claude_target: live && destination === "claude" ? { pid: peer.pid, session } : null,
-    })], { cwd: folder, timeout: 5000 });
+    })], { cwd: folder, timeout: 10000 });
     if (result.code !== 0) throw new Error(result.stderr.trim() || "Could not read the conversation.");
     const { task, cursor } = JSON.parse(result.stdout);
     if (input.expectedSession && cursor?.session !== input.expectedSession) {

@@ -1,5 +1,5 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "title": "Switch between Claude Code and Codex",
   "place": "none",
   "overlay": { "width": 300 },

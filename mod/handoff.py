@@ -140,6 +140,29 @@ def active_claude_transcript(pid):
     return validated_path("claude", session, str(path))
 
 
+def indexed_codex_sessions(root, title, cwd):
+    """Find exact title matches, using only the last name recorded per thread."""
+    title = re.sub(r"^[⠁-⣿]\s*", "", title or "").strip()
+    suffix = " | " + Path(cwd).name
+    if title.endswith(suffix):
+        title = title[:-len(suffix)].strip()
+    if not title or title.casefold() in {"codex", Path(cwd).name.casefold()}:
+        return set()
+    names = {}
+    try:
+        with (root / "session_index.jsonl").open("rb") as index:
+            for line in index:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                    names[entry["id"]] = entry.get("thread_name")
+    except OSError:
+        return set()
+    return {key for key, name in names.items() if name == title}
+
+
 def daemon_codex_transcript(terminal, processes):
     """Match a daemon-owned rollout to the foreground terminal without guessing by date."""
     if not isinstance(terminal, str) or not re.fullmatch(r"t[a-z0-9]+", terminal):
@@ -150,7 +173,7 @@ def daemon_codex_transcript(terminal, processes):
         return None
     hc = shutil.which("hc") or str(Path.home() / ".local/bin/hc")
     def output(*args):
-        return subprocess.check_output(args, text=True, timeout=1, stderr=subprocess.DEVNULL)
+        return subprocess.check_output(args, text=True, timeout=2, stderr=subprocess.DEVNULL)
 
     info = json.loads(output(hc, "get", terminal, "--json"))
     foreground = info.get("foreground") or {}
@@ -166,27 +189,38 @@ def daemon_codex_transcript(terminal, processes):
            if line.startswith("n/") and line.endswith(".lock") and Path(line[1:]).parent == locks}
     if not ids:
         return None
-    candidates = set()
+    candidates = {}
     for line in opened.splitlines():
         if not line.startswith("n/") or not line.endswith(".jsonl"):
             continue
         path = Path(line[1:])
         if not path.name.startswith("rollout-") or not path.is_relative_to(root / "sessions"):
             continue
-        with path.open("rb") as file:
-            meta = json.loads(file.readline(65536)).get("payload", {})
-        if meta.get("id") in ids and meta.get("cwd") == cwd:
-            candidates.add(validated_path("codex", meta["id"], str(path)))
-    if len(candidates) != 1:
+        try:
+            with path.open("rb") as file:
+                header = json.loads(file.readline(65536))
+        except (FileNotFoundError, ValueError):
+            continue
+        meta = header.get("payload") or {}
+        if header.get("type") == "session_meta" and meta.get("id") in ids and meta.get("cwd") == cwd:
+            candidates[validated_path("codex", meta["id"], str(path))] = meta["id"]
+
+    # The title is supplied by the foreground terminal, not a custom Herdr tab name.
+    # A unique indexed name must also identify a live writer in this project.
+    indexed = indexed_codex_sessions(root, info.get("title"), cwd)
+    if len(indexed) == 1:
+        named = [path for path, session in candidates.items() if session in indexed]
+        return named[0] if len(named) == 1 else None
+    if len(candidates) != 1 or indexed:
         return None
 
-    # A folder match alone could belong to another client. Require a recent
-    # assistant passage on the selected terminal as independent confirmation.
+    # Older Codex versions may have no title index. Require independent evidence
+    # on screen before using a lone project match.
     def compact(text):
         return re.sub(r"[^\w]", "", text.casefold())
 
     screen = compact(output(hc, "read", terminal, "--lines", "100"))
-    path = candidates.pop()
+    path = next(iter(candidates))
     with path.open("rb") as file:
         size = os.fstat(file.fileno()).st_size
         file.seek(max(0, size - MAX_SCAN))
@@ -231,8 +265,10 @@ def active_codex_transcript(pid, terminal=None):
             path = daemon_codex_transcript(terminal, processes)
             if path:
                 return path
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+        except subprocess.TimeoutExpired as error:
+            raise ValueError("Codex lookup timed out. Retry the handoff in this tab.") from error
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise ValueError("Could not inspect the active Codex session. Check that hc and lsof are available.") from error
     if len(matches) != 1:
         raise ValueError("Could not verify this Codex conversation. Resume it in this tab and try again.")
     return matches.pop()

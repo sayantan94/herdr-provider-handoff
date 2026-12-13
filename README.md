@@ -4,7 +4,7 @@ Start a task in Claude Code, ask Codex for a second opinion, then switch back wi
 
 ![Herdr demo showing pairing with Codex, workspace permissions, returning to Claude Code and visiting without sending](media/handoff.gif)
 
-**v1.4.0** · [Install](#install) · [Switcher preview](media/switcher.png) · [Feature list and roadmap](ROADMAP.md)
+**v1.4.1** · [Install](#install) · [Switcher preview](media/switcher.png) · [Feature list and roadmap](ROADMAP.md)
 
 ## Install
 
@@ -83,7 +83,7 @@ Herdr stores the pair and transcript positions in terminal labels. Each agent ke
 
 The first handoff includes the original request and recent messages. Later switches send new messages from the source tab. Each excerpt is limited to about 8 KiB. Long messages may be shortened. Attachments, tool output, and provider-specific state stay in the original session.
 
-For Codex tabs without a registered transcript, the mod checks for an open rollout file. If a shared Codex service owns it, the mod checks for a single active transcript in the working directory and matches recent assistant text against the tab locally. Terminal screen text is never added to the handoff.
+For Codex tabs without a registered transcript, the mod checks for an open rollout file. If a shared Codex service owns it, the mod matches the terminal title against Codex’s local session index and checks that the transcript is active in the same working directory. If the title is unavailable, the mod requires a single active transcript in that directory and matching assistant text on screen. Terminal screen text is never added to the handoff.
 
 ## Troubleshooting
 

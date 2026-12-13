@@ -223,3 +223,33 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual(recover(paths[:1], text), paths[0])
             self.assertIsNone(recover(paths[:1], "Another conversation"))
             self.assertIsNone(recover(paths, text))
+
+    def test_codex_index_matches_live_writer_with_no_screen_text(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict("os.environ", CODEX_HOME=root):
+            home = Path(root)
+            (home / "thread-writer-locks").mkdir()
+            (home / "sessions").mkdir()
+            index = home / "session_index.jsonl"
+            opened = "p10\n"
+            for key in ("one", "two"):
+                path = home / "sessions" / f"rollout-now-{key}.jsonl"
+                path.write_text(json.dumps(dict(type="session_meta", payload=dict(id=key, cwd="/project"))) + "\n")
+                opened += f"n{home}/thread-writer-locks/{key}.lock\nn{path}\n"
+
+            def recover():
+                info = dict(pid=1, foreground=dict(pid=2, cwd="/project"), title="⠇ Fix tabs | project")
+                with patch.object(handoff.subprocess, "check_output", side_effect=[json.dumps(info), opened]):
+                    return handoff.daemon_codex_transcript("t1", [1, 2])
+
+            def rename(key, title):
+                with index.open("a") as file:
+                    file.write(json.dumps(dict(id=key, thread_name=title)) + "\n")
+
+            rename("one", "Fix tabs")
+            rename("two", "Fix tabs")
+            self.assertIsNone(recover())
+            rename("one", "Other task")
+            self.assertEqual(recover(), path)
+            rename("two", "Renamed")
+            rename("closed", "Fix tabs")
+            self.assertIsNone(recover())
