@@ -1,6 +1,6 @@
 # Claude Code ↔ Codex for Herdr
 
-**v1.1.1** · macOS and Linux · Local terminals
+**v1.1.2** · macOS and Linux · Local terminals
 
 Keep one Claude Code tab and one Codex tab for the same task. Switch back and forth with **⌘ Shift A** on macOS or **Ctrl Shift A** on Linux.
 
@@ -16,7 +16,7 @@ python3 install.py
 
 The installer adds the mod, binds the shortcut if available, and adds one `SessionStart` hook per provider. It preserves existing hooks. Enable hooks in Codex and review the trust prompt if it appears.
 
-To update, run `git pull --ff-only` and then `python3 install.py` from the repository. The switcher shows the installed version.
+To update, run `git pull --ff-only` and then `python3 install.py` from the repository. The installer prints the installed version.
 
 ## Switch agents
 
@@ -24,7 +24,7 @@ To update, run `git pull --ff-only` and then `python3 install.py` from the repos
 2. Press **⌘ Shift A** on macOS or **Ctrl Shift A** on Linux. You can also search for **Switch Claude Code ↔ Codex** in the command palette.
 3. Press **Enter** to switch, or use **↓** then **Enter** to fork into an independent tab. **Esc** closes the menu.
 
-New tabs inherit the original session name. If the source only has a number or an internal ID, the mod uses the Herdr space name. Switching back preserves any name you gave the paired tab.
+New tabs inherit the original session name. The mod uses a custom tab name first, then the live session title. Without either, Herdr shows the destination agent and follows its live title. Switching back preserves any name you gave the paired tab.
 
 | Action | What happens |
 | --- | --- |

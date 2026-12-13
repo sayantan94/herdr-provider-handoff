@@ -174,3 +174,28 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(command[1:3], ["label", "t1"])
         self.assertEqual(json.loads(command[-1].split("=", 1)[1]),
                          dict(address="t2", created=123, session="child", origin="pair-id"))
+
+    def test_inherited_claude_hook_cannot_replace_foreground_session(self):
+        payload = dict(hook_event_name="SessionStart", session_id="background",
+                       transcript_path="/tmp/background.jsonl")
+        info = dict(pid=42, labels={"herdr.space":"space", "herdr.tab":"tab"})
+        reply = subprocess.CompletedProcess([], 0, stdout=json.dumps(info))
+        with patch.dict("os.environ", HC_TERMINAL_SOCKET="/tmp/hc.sock", HC_TERMINAL_ID="t2", clear=True), \
+             patch("sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode()))), \
+             patch.object(handoff, "registered_claude_session", return_value={"sessionId":"foreground"}), \
+             patch.object(handoff.subprocess, "run", return_value=reply) as core:
+            handoff.record("claude")
+            self.assertEqual(core.call_count, 1)
+            self.assertEqual(core.call_args.args[0][1], "get")
+            stale = dict(provider="claude", pid=42, session="background", path="/tmp/background.jsonl")
+            with self.assertRaisesRegex(ValueError, "active conversation"):
+                handoff.snapshot(stale)
+            with self.assertRaisesRegex(ValueError, "paired Claude"):
+                handoff.snapshot({}, claude_target=stale)
+
+    def test_sdk_hook_ignored_even_before_registry_is_ready(self):
+        with patch.dict("os.environ", HC_TERMINAL_SOCKET="/tmp/hc.sock", HC_TERMINAL_ID="t2",
+                        CLAUDE_CODE_ENTRYPOINT="sdk-cli", clear=True), \
+             patch.object(handoff.subprocess, "run") as core:
+            handoff.record("claude")
+            core.assert_not_called()

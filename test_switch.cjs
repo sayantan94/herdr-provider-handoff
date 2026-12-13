@@ -95,8 +95,15 @@ test("pair, return, retry, fork and resume", async t => {
   assert.match(sends[1],/More work/);
   assert.doesNotMatch(sends[1],/Initial request|Codex work/);
   const beforeFork = b.labels[pair];
+  const panes = api.panes;
+  const withTitle = Function(...Object.keys(api), source)(...Object.values({
+    ...api, panes: () => panes().map(p => ({...p, title:"✳ Improve billing page"})),
+  }));
+  const titled = new withTitle();
+  titled.source = {terminal:b.address, space:"space"};
+  assert.equal(titled.prepare().name,"Improve billing page");
   await swap(b,true);
-  assert.deepEqual(actions.at(-1), ["tab.rename", {id:"t3", name:"Workspace"}]);
+  assert.deepEqual(actions.at(-1), ["tab.rename", {id:"t3", name:"Claude Code"}]);
   assert.equal(b.labels[pair],beforeFork);
   assert.equal(tabs.get("t3").labels[pair],undefined);
   assert.match(launches[1].at(-1), /Initial request/);

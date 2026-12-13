@@ -1,8 +1,8 @@
 {
-  "version": "1.1.1",
+  "version": "1.1.2",
   "title": "Switch between Claude Code and Codex",
   "place": "none",
-  "overlay": { "width": 420 },
+  "overlay": { "width": 300 },
   "palette": [
     {
       "title": "Switch Claude Code ↔ Codex",

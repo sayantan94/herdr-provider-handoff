@@ -62,6 +62,18 @@ function providerForTerminal(terminal) {
   return null;
 }
 
+// Follow Herdr's tab title rules before falling back to an agent label.
+function sessionName(tab, pane, terminal, provider) {
+  const program = pane?.program?.name ?? titles[provider];
+  const usable = value => value && value !== terminal.address && !/^t\d+$/.test(value)
+    && ![program, titles[provider], provider].some(name => name.toLowerCase() === value.toLowerCase());
+  if (tab?.named && usable(tab.name)) return tab.name;
+  if (usable(pane?.name)) return pane.name;
+  const live = (pane?.title ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}~/]+/u, "").replace(/^\[ [!.] \] /, "").trim();
+  if (usable(live) && !/^[~/]|^[A-Za-z]:[\\/]|@/.test(live)) return live;
+  return usable(terminal.name) ? terminal.name : null;
+}
+
 export default class Handoff extends View {
   init(_props, cx) {
     this.source = sourceForWindow();
@@ -100,8 +112,7 @@ export default class Handoff extends View {
     if (!folder) return { error: "Herdr could not determine this session’s working directory." };
     const pane = panes().find(item => item.terminal === terminal.address);
     const tab = space.tabs.find(item => item.id === (pane?.tab ?? source.tab));
-    const name = [tab?.named ? tab.name : null, pane?.name, terminal.name, space.name]
-      .find(value => value && !/^t[0-9]+$/.test(value) && value !== terminal.address);
+    const name = sessionName(tab, pane, terminal, provider);
     return { label, folder, provider, name, pair: parse(terminal.labels?.[pairLabel]), destination: provider === "claude" ? "codex" : "claude" };
   }
 
@@ -124,6 +135,7 @@ export default class Handoff extends View {
     const path = `${appHome()}/mods/claude-codex-handoff/handoff.py`;
     const result = await exec("python3", [path, "snapshot", JSON.stringify({
       session: JSON.parse(label), previous: paired ? self.cursor : null, paired,
+      claude_target: live && destination === "claude" ? { pid: peer.pid, session: peer.session || registered } : null,
     })], { cwd: folder, timeout: 5000 });
     if (result.code !== 0) throw new Error(result.stderr.trim() || "Could not read the conversation.");
     const { task, cursor } = JSON.parse(result.stdout);
@@ -201,12 +213,14 @@ export default class Handoff extends View {
       }
     }
     // terminal.keep attaches the new tab asynchronously. Never rename a reused tab.
-    if (!live && input.name) {
+    if (!live) {
       for (let attempt = 0; attempt < 30; attempt++) {
         const pane = panes().find(item => item.terminal === targetAddress);
         const tab = spaces().find(item => item.id === this.source.space)?.tabs.find(item => item.id === pane?.tab);
         if (tab) {
-          if (!tab.named || tab.name === targetAddress) run("tab.rename", {id: tab.id, name: input.name});
+          if (!tab.named || tab.name === targetAddress || tab.name === titles[destination]) {
+            run("tab.rename", { id: tab.id, name: input.name || titles[destination] });
+          }
           break;
         }
         await new Promise(resolve => cx.timer.after(100, () => resolve()));
@@ -241,15 +255,13 @@ export default class Handoff extends View {
     const ready = Boolean(input.destination) && !this.busy;
     const agent = titles[input.destination];
     const close = () => closeOverlay(props().overlay);
-    const row = (fork, title, detail) => h_flex()
-      .id(fork ? "handoff-fork" : "handoff-switch").px(9).py(8).gap(10).rounded(7)
+    const row = (fork, title) => h_flex()
+      .id(fork ? "handoff-fork" : "handoff-switch").px(8).h(31).gap(9).rounded(7)
       .items_center().cursor_pointer().bg(selected === fork ? t.selected : t.popover)
       .hover(style => style.bg(t.hover)).on_click((_, cx) => this.submit(cx, fork))
       .child(svg(fork ? "mods/workspace-chrome/branch.svg" : `icons/${input.destination}.svg`)
-        .size(15).text_color(t.foreground))
-      .child(v_flex().flex_1().gap(3)
-        .child(div().font_medium().child(title))
-        .child(div().text_size(11.5).text_color(t.muted).child(detail)))
+        .size(14).flex_none().text_color(t.muted))
+      .child(div().flex_1().child(title))
       .child(div().text_size(11).text_color(t.dim).child(selected === fork ? "Enter" : ""));
     return v_flex().id("provider-handoff").track_focus(this.handle).w_full().p(5)
       .bg(t.popover).text_color(t.foreground).text_size(12.8)
@@ -262,22 +274,20 @@ export default class Handoff extends View {
         } else return;
         cx.stop_propagation();
       })
-      .child(h_flex().px(9).py(7).items_center().gap(8).text_size(11).text_color(t.dim)
-        .child(div().flex_1().truncate().child(input.name || "Switch agent"))
-        .child(div().child(`v${version}`)))
       .when(Boolean(this.error || input.error), el => el.child(div().px(9).py(7).text_color(t.muted)
         .child(this.error || input.error)))
       .when(this.busy, el => el.child(div().px(9).py(7).text_color(t.muted).child("Preparing tab…")))
-      .when(ready && empty, el => el.child(row(selected, selected ? "Fork without history" : "Start a fresh pair",
-        `No saved messages yet. Open ${agent} without context.`)))
+      .when(ready && empty, el => el
+        .child(div().px(8).py(6).text_color(t.muted).child("No saved messages to transfer."))
+        .child(row(selected, selected ? "Fork without history" : "Start a fresh pair")))
       .when(ready && !empty, el => el
-        .child(row(false, `Switch to ${agent}`, input.pair
-          ? "Return to the paired session with new messages."
-          : "Pair these tabs for future switches."))
-        .child(row(true, `Fork into a new ${agent} tab`, "Copy context once and continue independently.")))
-      .child(div().h(1).mx(4).my(5).bg(t.border))
-      .child(h_flex().id("handoff-close").px(9).h(28).rounded(7).items_center()
-        .cursor_pointer().hover(style => style.bg(t.selected)).on_click(close)
-        .child(div().flex_1().child("Close")).child(div().text_size(11).text_color(t.dim).child("Esc")));
+        .child(row(false, `Switch to ${agent}`))
+        .child(row(true, "Fork into a separate tab")))
+      .child(div().h(1).mx(7).my(4).bg(t.border))
+      .child(h_flex().px(8).h(23).items_center().gap(8).text_color(t.dim).text_size(11)
+        .child(div().flex_1().truncate().child(input.name || "Switch agent"))
+        .child(div().child(`v${version}`))
+        .child(div().id("handoff-close").cursor_pointer().hover(style => style.text_color(t.foreground))
+          .on_click(close).child("Esc")));
   }
 }

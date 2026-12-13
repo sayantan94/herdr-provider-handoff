@@ -53,6 +53,9 @@ def record(provider):
     socket = os.environ.get("HC_TERMINAL_SOCKET")
     if not socket or not re.fullmatch(r"t[a-z0-9]+", terminal):
         return
+    # SDK children inherit the desktop terminal environment from their parent.
+    if provider == "claude" and os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
+        return
     payload = json.loads(sys.stdin.buffer.read(65536))
     if payload.get("hook_event_name") != "SessionStart" or payload.get("agent_id"):
         return
@@ -72,6 +75,17 @@ def record(provider):
     pid = (info.get("foreground") or {}).get("pid") or info.get("pid")
     if not isinstance(pid, int) or pid < 1:
         return
+    if provider == "claude":
+        active = registered_claude_session(pid)
+        if active:
+            if active["sessionId"] != session:
+                return
+        else:
+            # Older clients may not publish a PID registry. Never accept a
+            # background process from a different project as the foreground CLI.
+            cwd = (info.get("foreground") or {}).get("cwd") or info.get("cwd")
+            if cwd and payload.get("cwd") and not os.path.samefile(cwd, payload["cwd"]):
+                return
     marker = json.dumps(dict(provider=provider, session=session, path=str(path), pid=pid),
                         ensure_ascii=False, separators=(",", ":"))
     subprocess.run([hc, "label", terminal, f"{LABEL}={marker}"], env=env,
@@ -85,13 +99,19 @@ def record(provider):
                        capture_output=True, check=True, timeout=1)
 
 
-def active_claude_transcript(pid):
-    """Match a running Claude process to its own project and session."""
+def claude_root():
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+
+
+def registered_claude_session(pid):
+    """Resolve the foreground CLI independently of inherited hook variables."""
     if type(pid) is not int or pid < 1:
         raise ValueError("Invalid Claude terminal process.")
-    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    registry = claude_root() / "sessions" / f"{pid}.json"
+    if not registry.exists():
+        return None
     try:
-        info = json.loads((root / "sessions" / f"{pid}.json").read_text())
+        info = json.loads(registry.read_text())
         if info["pid"] != pid or not os.path.isabs(info["cwd"]):
             raise ValueError
         # Reject stale registry files left behind when a PID was reused.
@@ -102,13 +122,22 @@ def active_claude_transcript(pid):
             )
             if start.split() != info["procStart"].split():
                 raise ValueError
-        # Preserve the original spelling of symlinked project directories.
-        project = re.sub(r"[^a-zA-Z0-9]", "-", info["cwd"])
-        session = info["sessionId"]
-        path = root / "projects" / project / f"{session}.jsonl"
-        return validated_path("claude", session, str(path))
+        if not isinstance(info["sessionId"], str):
+            raise ValueError
+        return info
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         raise ValueError("Could not match this tab to a Claude session. Resume Claude Code and try again.") from error
+
+
+def active_claude_transcript(pid):
+    info = registered_claude_session(pid)
+    if not info:
+        raise ValueError("Could not match this tab to a Claude session. Resume Claude Code and try again.")
+    # Preserve the original spelling of symlinked project directories.
+    project = re.sub(r"[^a-zA-Z0-9]", "-", info["cwd"])
+    session = info["sessionId"]
+    path = claude_root() / "projects" / project / f"{session}.jsonl"
+    return validated_path("claude", session, str(path))
 
 
 def active_codex_transcript(pid):
@@ -254,7 +283,11 @@ class History:
         return PREFIX + '{"earlier_context_omitted":' + json.dumps(self.omitted) + ',"messages":[' + ",".join(entries) + "]}"
 
 
-def snapshot(session, previous=None, paired=False):
+def snapshot(session, previous=None, paired=False, claude_target=None):
+    if claude_target:
+        active = registered_claude_session(claude_target["pid"])
+        if active and claude_target.get("session") and active["sessionId"] != claude_target["session"]:
+            raise ValueError("The paired Claude tab is running a different conversation. Fork to open a separate tab.")
     provider = session["provider"]
     recovering = provider == "codex" and "lookup_pid" in session
     if provider == "claude" and "lookup_pid" in session:
@@ -263,6 +296,10 @@ def snapshot(session, previous=None, paired=False):
         path = active_codex_transcript(session["lookup_pid"])
     else:
         path = validated_path(provider, session["session"], session["path"])
+        if provider == "claude" and "pid" in session:
+            active = registered_claude_session(session["pid"])
+            if active and active["sessionId"] != session["session"]:
+                raise ValueError("Claude’s active conversation differs from the saved label. Resume the intended conversation before switching.")
     history = History()
     flags = os.O_RDONLY | os.O_NONBLOCK
     try:
