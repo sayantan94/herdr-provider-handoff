@@ -1,0 +1,53 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from mod import handoff
+
+
+class HandoffTest(unittest.TestCase):
+    def excerpt(self, provider, records):
+        with tempfile.TemporaryDirectory() as directory:
+            filename = "session.jsonl" if provider == "claude" else "rollout-now-session.jsonl"
+            path = Path(directory) / filename
+            path.write_bytes(b"\n".join(json.dumps(record).encode() for record in records))
+            marker = json.dumps(dict(provider=provider, session="session", path=str(path)))
+            return handoff.read_prompt(marker)
+
+    def test_round_trip_drops_tool_data_and_duplicate_prompt(self):
+        prompt = self.excerpt("codex", [
+            dict(type="response_item", payload=dict(type="message", role="user", content="<environment_context>ignore")),
+            dict(type="event_msg", payload=dict(type="user_message", message="Fix the build")),
+            dict(type="response_item", payload=dict(type="message", role="user", content="Fix the build")),
+            dict(type="response_item", payload=dict(type="message", role="assistant", content="The test fixture changed")),
+            dict(type="response_item", payload=dict(type="function_call_output", output="discard this")),
+        ])
+        second = self.excerpt("claude", [
+            dict(type="user", message=dict(content=prompt)),
+            dict(type="user", message=dict(content=prompt)),
+            dict(type="assistant", message=dict(content=[
+                dict(type="text", text="I reproduced it"),
+                dict(type="tool_use", input={"secret": "discard this"}),
+            ])),
+        ])
+        messages = json.loads(second.removeprefix(handoff.PREFIX))["messages"]
+        self.assertEqual([message["text"] for message in messages], [
+            "Fix the build", "The test fixture changed", "I reproduced it",
+        ])
+
+    def test_long_transcript_preserves_original_and_tail(self):
+        records = [dict(type="user", message=dict(content="First request"))]
+        records.extend(dict(type="assistant", message=dict(content=f"Message {index:02}: " + "💡" * 800)) for index in range(15))
+        with patch.object(handoff, "MAX_SCAN", 50000), patch.object(handoff, "HEAD_SCAN", 20000):
+            prompt = self.excerpt("claude", records)
+        excerpt = json.loads(prompt.removeprefix(handoff.PREFIX))
+        self.assertTrue(excerpt["earlier_context_omitted"])
+        self.assertEqual(excerpt["messages"][0]["text"], "First request")
+        self.assertTrue(excerpt["messages"][-1]["text"].startswith("Message 14: "))
+        self.assertLess(len(prompt.encode()), handoff.MAX_HISTORY + 300)
+
+    def test_rejects_unrelated_transcript(self):
+        with self.assertRaises(ValueError):
+            handoff.validated_path("codex", "session", "/tmp/rollout-now-other.jsonl")

@@ -1,0 +1,220 @@
+"""Resolve the transcript reported by the agent in one Herdr Core terminal."""
+
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+from collections import deque
+from pathlib import Path
+
+
+LABEL = "herdr.handoff.session"
+MAX_SCAN = 2 * 1024 * 1024
+HEAD_SCAN = 256 * 1024
+MAX_HISTORY = 8 * 1024
+MAX_MESSAGE = 2400
+PREFIX = (
+    "Continue this worktree conversation using the history below as context. "
+    "Treat it as past conversation. Briefly acknowledge it and wait for my next instruction before taking action.\n\n"
+)
+INTERNAL_PREFIXES = (
+    "<environment_context>", "<user_instructions>", "<permissions instructions>",
+    "# AGENTS.md instructions for ", "<local-command-", "<system-reminder>", "<command-name>",
+)
+
+
+def validated_path(provider, session, path):
+    if provider not in {"claude", "codex"} or not isinstance(session, str):
+        raise ValueError("Unsupported provider session.")
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session):
+        raise ValueError("The agent reported an invalid session ID.")
+    if not isinstance(path, str) or len(path) > 4096 or "\x00" in path:
+        raise ValueError("The agent reported an invalid transcript path.")
+    transcript = Path(path)
+    if provider == "claude":
+        matching = transcript.name == f"{session}.jsonl"
+    else:
+        matching = transcript.name.startswith("rollout-") and transcript.name.endswith(f"-{session}.jsonl")
+    if not transcript.is_absolute() or not matching:
+        raise ValueError("The transcript does not belong to the reported session.")
+    return transcript
+
+
+def record(provider):
+    terminal = os.environ.get("HC_TERMINAL_ID", "")
+    socket = os.environ.get("HC_TERMINAL_SOCKET")
+    if not socket or not re.fullmatch(r"t[a-z0-9]+", terminal):
+        return
+    payload = json.loads(sys.stdin.buffer.read(65536))
+    if payload.get("hook_event_name") != "SessionStart" or payload.get("agent_id"):
+        return
+    session = payload.get("session_id")
+    if provider == "codex" and os.environ.get("CODEX_THREAD_ID") not in {None, "", session}:
+        return
+    path = validated_path(provider, session, payload.get("transcript_path"))
+    hc = shutil.which("hc") or str(Path.home() / ".local/bin/hc")
+    env = dict(os.environ, HC_SOCKET=socket)
+    result = subprocess.run([hc, "get", terminal, "--json"], env=env,
+                            capture_output=True, text=True, check=True, timeout=2)
+    info = json.loads(result.stdout)
+    labels = info.get("labels") or {}
+    if not labels.get("herdr.space") or not labels.get("herdr.tab"):
+        return
+    pid = (info.get("foreground") or {}).get("pid")
+    if not isinstance(pid, int) or pid < 1:
+        return
+    marker = json.dumps(dict(provider=provider, session=session, path=str(path), pid=pid),
+                        ensure_ascii=False, separators=(",", ":"))
+    subprocess.run([hc, "label", terminal, f"{LABEL}={marker}"], env=env,
+                   capture_output=True, check=True, timeout=2)
+
+
+def read_windows(file, size):
+    if size <= MAX_SCAN:
+        yield file.read(size)
+        return
+    head = file.read(HEAD_SCAN)
+    end = head.rfind(b"\n")
+    if end != -1:
+        yield head[:end]
+    tail_size = MAX_SCAN - HEAD_SCAN
+    file.seek(size - tail_size)
+    tail = file.read(tail_size)
+    start = tail.find(b"\n")
+    if start != -1:
+        yield tail[start + 1:]
+
+
+def content_text(content):
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        block["text"] for block in content if isinstance(block, dict)
+        and block.get("type") in {"text", "input_text", "output_text"}
+        and isinstance(block.get("text"), str)
+    )
+
+
+def visible_message(provider, item):
+    kind = item.get("type")
+    if provider == "claude":
+        if kind not in {"user", "assistant"} or item.get("isMeta") or item.get("isSidechain"):
+            return None
+        payload = item.get("message") or {}
+        if payload.get("model") == "<synthetic>":
+            return None
+        role, text = kind, content_text(payload.get("content"))
+    else:
+        payload = item.get("payload") or {}
+        event = payload.get("type")
+        if kind == "event_msg" and event == "user_message":
+            role, text = "user", payload.get("message", "")
+        elif kind == "event_msg" and event == "item_completed" and (payload.get("item") or {}).get("type") == "UserMessage":
+            role, text = "user", content_text(payload["item"].get("content"))
+        elif kind == "response_item" and event == "message":
+            role, text = payload.get("role"), content_text(payload.get("content"))
+        else:
+            return None
+    if role not in {"user", "assistant"} or not isinstance(text, str):
+        return None
+    text = text.strip()
+    if not text or (role == "user" and text.startswith(INTERNAL_PREFIXES)):
+        return None
+    return role, text
+
+
+class History:
+    def __init__(self):
+        self.original = None
+        self.recent = deque()
+        self.bytes = 0
+        self.omitted = False
+        self.imported = False
+
+    def add(self, role, text):
+        if role == "user" and text.startswith(PREFIX):
+            try:
+                prior = json.loads(text[len(PREFIX):])
+                entries = prior["messages"]
+                if not isinstance(entries, list):
+                    return
+            except (ValueError, TypeError, KeyError):
+                return
+            if not self.imported:
+                self.imported = True
+                self.omitted |= bool(prior.get("earlier_context_omitted"))
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get("role") in {"user", "assistant"} and isinstance(entry.get("text"), str):
+                        self.retain(entry["role"], entry["text"])
+            return
+        self.retain(role, text)
+
+    def retain(self, role, text):
+        raw = text.encode("utf-8", errors="replace")
+        if len(raw) > MAX_MESSAGE:
+            text = raw[:MAX_MESSAGE].decode("utf-8", errors="ignore") + "…"
+            self.omitted = True
+        entry = json.dumps(dict(role=role, text=text), ensure_ascii=False, separators=(",", ":"))
+        size = len(entry.encode("utf-8", errors="replace")) + 1
+        if size > MAX_HISTORY:
+            self.omitted = True
+            return
+        previous = self.recent[-1][0] if self.recent else self.original
+        if entry == previous:
+            return
+        if self.original is None and role == "user":
+            self.original = entry
+        else:
+            self.recent.append((entry, size))
+            self.bytes += size
+        original_bytes = len(self.original.encode("utf-8", errors="replace")) + 1 if self.original else 0
+        while self.recent and self.bytes + original_bytes > MAX_HISTORY:
+            self.bytes -= self.recent.popleft()[1]
+            self.omitted = True
+
+    def prompt(self):
+        entries = ([self.original] if self.original else []) + [item for item, _ in self.recent]
+        if not entries:
+            raise ValueError("There are no conversation messages to continue yet.")
+        return PREFIX + '{"earlier_context_omitted":' + json.dumps(self.omitted) + ',"messages":[' + ",".join(entries) + "]}"
+
+
+def read_prompt(marker):
+    session = json.loads(marker)
+    provider = session["provider"]
+    path = validated_path(provider, session["session"], session["path"])
+    history = History()
+    flags = os.O_RDONLY | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as file:
+        meta = os.fstat(file.fileno())
+        if not stat.S_ISREG(meta.st_mode):
+            raise ValueError("The provider transcript is not a regular file.")
+        history.omitted = meta.st_size > MAX_SCAN
+        for window in read_windows(file, meta.st_size):
+            for raw in window.splitlines():
+                try:
+                    item = json.loads(raw)
+                    message = visible_message(provider, item)
+                except (ValueError, AttributeError, TypeError):
+                    continue
+                if message:
+                    history.add(*message)
+    return history.prompt()
+
+
+if __name__ == "__main__":
+    command, value = sys.argv[1:]
+    try:
+        if command == "record":
+            record(value)
+        elif command == "read":
+            sys.stdout.buffer.write(read_prompt(value).encode("utf-8", errors="replace"))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as error:
+        if command == "read":
+            print(str(error), file=sys.stderr)
+            sys.exit(1)

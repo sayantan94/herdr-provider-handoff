@@ -1,0 +1,13 @@
+{
+  "title": "Switch between Claude Code and Codex",
+  "place": "none",
+  "overlay": { "width": 420 },
+  "palette": [
+    {
+      "title": "Switch Claude Code ↔ Codex",
+      "command": "mod.open",
+      "args": { "name": "claude-codex-handoff" },
+      "words": "agent provider handoff continue switch"
+    }
+  ]
+}

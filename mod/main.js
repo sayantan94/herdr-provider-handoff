@@ -1,0 +1,112 @@
+import { View, div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import {
+  appHome, closeOverlay, exec, focused, hc, knownAgents,
+  props, run, spaces, terminals, theme,
+} from "herdr";
+
+const titles = { claude: "Claude Code", codex: "Codex" };
+const sessionLabel = "herdr.handoff.session";
+
+export default class Handoff extends View {
+  init(_props, cx) {
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    this.source = focused();
+    this.busy = false;
+    this.error = null;
+  }
+
+  prepare() {
+    const source = this.source;
+    const space = spaces().find(item => item.id === source?.space);
+    const terminal = terminals().find(item => item.address === source?.terminal);
+    if (!space || terminal?.state !== "live") {
+      return { error: "Focus a running Claude Code or Codex session first." };
+    }
+    if (space.machine) return { error: "This mod runs on local sessions." };
+    const program = terminal.program?.key ?? source.agent;
+    const provider = program === "claude-code" ? "claude" : program;
+    if (provider !== "claude" && provider !== "codex") {
+      return { error: "Focus a running Claude Code or Codex session first." };
+    }
+    const label = terminal.labels?.[sessionLabel];
+    let session;
+    try { session = JSON.parse(label ?? "null"); } catch { session = null; }
+    if (session?.provider !== provider || session?.pid !== terminal.foreground?.pid) {
+      return { error: "Start or resume this session after installing the mod, then try again." };
+    }
+    const folder = terminal.foreground?.cwd ?? terminal.cwd ?? source.cwd;
+    if (!folder) return { error: "Herdr could not determine this session’s working directory." };
+    return { label, folder, provider, destination: provider === "claude" ? "codex" : "claude" };
+  }
+
+  submit(cx) {
+    if (this.busy) return;
+    const input = this.prepare();
+    if (input.error) return;
+    const { destination, label, folder } = input;
+    this.error = null;
+    this.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const available = await knownAgents({ on: null });
+        const target = available.find(agent => agent.key === destination && agent.installed);
+        if (!target) throw new Error(`${titles[destination]} is unavailable in Herdr.`);
+        const path = `${appHome()}/mods/claude-codex-handoff/handoff.py`;
+        const result = await exec("python3", [path, "read", label], { cwd: folder, timeout: 5000 });
+        if (result.code !== 0 || !result.stdout.trim()) {
+          throw new Error(result.stderr.trim() || "Could not read the conversation.");
+        }
+        if (this.prepare().label !== label) {
+          throw new Error("The source session changed. Open the switcher again.");
+        }
+        // Launch directly so an interactive shell's startup cannot consume the agent command.
+        const launch = await hc(["run", "--json", "--bg", "--cwd", folder,
+          "--parent", this.source.terminal, "--outlive-parent", "--no-notify",
+          "--", ...target.run, result.stdout]);
+        if (launch.code !== 0) throw new Error(launch.stderr.trim() || `Could not start ${titles[destination]}.`);
+        const started = JSON.parse(launch.stdout);
+        if (!started.address) throw new Error("Herdr Core did not return the new terminal.");
+        // Core returns the address before the desktop client sees its terminal event.
+        for (let attempts = 0; !terminals().some(item => item.address === started.address && item.state === "live"); attempts++) {
+          if (attempts === 30) throw new Error(`Herdr hasn't registered terminal ${started.address} yet.`);
+          await new Promise(resolve => cx.timer.after(100, () => resolve()));
+        }
+        if (focused()?.space !== this.source.space) run("space.select", { id: this.source.space });
+        run("terminal.keep", { terminal: started.address, place: "tab" });
+        closeOverlay(props().overlay);
+      } catch (error) {
+        this.error = error.message ?? String(error);
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  render() {
+    const input = this.prepare();
+    const t = theme();
+    const button = (id, text, primary, action) => h_flex().id(id).h(32).px(13).items_center()
+      .rounded(8).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
+      .text_size(12.5).font_medium().cursor_pointer().hover(style => style.opacity(0.88)).on_click(action)
+      .child(text);
+    const ready = Boolean(input.destination) && !this.busy;
+    const description = this.error ?? input.error ?? "Carry recent conversation into a new tab in this folder.";
+    return v_flex().id("provider-handoff").track_focus(this.handle).w_full().p(18).gap(12)
+      .bg(t.popover).text_color(t.foreground)
+      .on_key_down((event, cx) => {
+        if (event.key === "enter" && ready) { cx.stop_propagation(); this.submit(cx); }
+      })
+      .child(div().text_size(16).font_semibold().child(input.destination
+        ? `${titles[input.provider]} → ${titles[input.destination]}`
+        : "Switch Claude Code ↔ Codex"))
+      .child(div().text_size(12.5).text_color(t.muted).child(description))
+      .child(h_flex().justify_end().gap(8)
+        .child(button("handoff-cancel", "Close", false, () => closeOverlay(props().overlay)))
+        .when(this.busy, el => el.child(div().text_size(12.5).text_color(t.muted).child("Reading conversation…")))
+        .when(ready, el => el.child(button("handoff-continue", `Continue in ${titles[input.destination]}`, true,
+          (_event, cx) => this.submit(cx)))));
+  }
+}
