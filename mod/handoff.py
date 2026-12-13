@@ -76,6 +76,13 @@ def record(provider):
                         ensure_ascii=False, separators=(",", ":"))
     subprocess.run([hc, "label", terminal, f"{LABEL}={marker}"], env=env,
                    capture_output=True, check=True, timeout=2)
+    # The child can register after launch and close before its first switch back.
+    parent = info.get("parent")
+    if labels.get("herdr.handoff.origin") and re.fullmatch(r"t[a-z0-9]+", parent or ""):
+        receipt = json.dumps(dict(address=terminal, created=info["created_ms"], session=session,
+                                  origin=labels["herdr.handoff.origin"]), separators=(",", ":"))
+        subprocess.run([hc, "label", parent, f"herdr.handoff.child={receipt}"], env=env,
+                       capture_output=True, check=True, timeout=1)
 
 
 def active_claude_transcript(pid):
@@ -133,7 +140,9 @@ def active_codex_transcript(pid):
     return matches.pop()
 
 
-def read_windows(file, size):
+def read_windows(file, size, start=0):
+    file.seek(start)
+    size -= start
     if size <= MAX_SCAN:
         yield file.read(size)
         return
@@ -142,7 +151,7 @@ def read_windows(file, size):
     if end != -1:
         yield head[:end]
     tail_size = MAX_SCAN - HEAD_SCAN
-    file.seek(size - tail_size)
+    file.seek(start + size - tail_size)
     tail = file.read(tail_size)
     start = tail.find(b"\n")
     if start != -1:
@@ -195,7 +204,7 @@ class History:
         self.recent = deque()
         self.bytes = 0
         self.omitted = False
-        self.imported = False
+        self.imported = None
 
     def add(self, role, text):
         if role == "user" and text.startswith(PREFIX):
@@ -206,8 +215,8 @@ class History:
                     return
             except (ValueError, TypeError, KeyError):
                 return
-            if not self.imported:
-                self.imported = True
+            if self.imported != text:
+                self.imported = text
                 self.omitted |= bool(prior.get("earlier_context_omitted"))
                 for entry in entries:
                     if isinstance(entry, dict) and entry.get("role") in {"user", "assistant"} and isinstance(entry.get("text"), str):
@@ -245,8 +254,7 @@ class History:
         return PREFIX + '{"earlier_context_omitted":' + json.dumps(self.omitted) + ',"messages":[' + ",".join(entries) + "]}"
 
 
-def read_prompt(marker):
-    session = json.loads(marker)
+def snapshot(session, previous=None, paired=False):
     provider = session["provider"]
     recovering = provider == "codex" and "lookup_pid" in session
     if provider == "claude" and "lookup_pid" in session:
@@ -259,8 +267,8 @@ def read_prompt(marker):
     flags = os.O_RDONLY | os.O_NONBLOCK
     try:
         fd = os.open(path, flags)
-    except FileNotFoundError as error:
-        raise NoHistoryError from error
+    except FileNotFoundError:
+        return {"task": "", "cursor": None}
     with os.fdopen(fd, "rb") as file:
         meta = os.fstat(file.fileno())
         if not stat.S_ISREG(meta.st_mode):
@@ -269,10 +277,32 @@ def read_prompt(marker):
             metadata = json.loads(file.readline(65536))
             if metadata.get("type") != "session_meta":
                 raise ValueError("Codex did not report session metadata in this transcript.")
-            validated_path("codex", metadata.get("payload", {}).get("id"), str(path))
-            file.seek(0)
-        history.omitted = meta.st_size > MAX_SCAN
-        for window in read_windows(file, meta.st_size):
+            session_id = metadata.get("payload", {}).get("id")
+            validated_path("codex", session_id, str(path))
+        else:
+            session_id = path.stem if provider == "claude" else session["session"]
+        start = 0
+        if previous:
+            if previous["session"] != session_id:
+                raise ValueError("The source conversation changed. Fork to start a separate handoff.")
+            if previous["inode"] != str(meta.st_ino) or not 0 <= previous["offset"] <= meta.st_size:
+                raise ValueError("The transcript was replaced or shortened. Fork to send a fresh excerpt.")
+            start = previous["offset"]
+        end = meta.st_size
+        # Leave an incomplete append for the next switch.
+        if end > start:
+            file.seek(end - 1)
+        if end > start and file.read(1) != b"\n":
+            file.seek(max(start, end - MAX_SCAN))
+            tail = file.read(end - file.tell())
+            last = tail.rsplit(b"\n", 1)[-1]
+            try:
+                json.loads(last)
+            except ValueError:
+                end -= len(last)
+        cursor = dict(session=session_id, inode=str(meta.st_ino), offset=end)
+        history.omitted = end - start > MAX_SCAN
+        for window in read_windows(file, end, start):
             for raw in window.splitlines():
                 try:
                     item = json.loads(raw)
@@ -280,8 +310,22 @@ def read_prompt(marker):
                 except (ValueError, AttributeError, TypeError):
                     continue
                 if message:
+                    # The paired agent already owns the context it sent us.
+                    if paired and message[0] == "user" and message[1].startswith(PREFIX):
+                        continue
                     history.add(*message)
-    return history.prompt()
+    try:
+        task = history.prompt()
+    except NoHistoryError:
+        task = ""
+    return dict(task=task, cursor=cursor)
+
+
+def read_prompt(marker):
+    task = snapshot(json.loads(marker))["task"]
+    if not task:
+        raise NoHistoryError
+    return task
 
 
 if __name__ == "__main__":
@@ -289,11 +333,13 @@ if __name__ == "__main__":
     try:
         if command == "record":
             record(value)
+        elif command == "snapshot":
+            print(json.dumps(snapshot(**json.loads(value))))
         elif command == "read":
             sys.stdout.buffer.write(read_prompt(value).encode("utf-8", errors="replace"))
     except NoHistoryError:
         sys.exit(3)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as error:
-        if command == "read":
+        if command in {"read", "snapshot"}:
             print(str(error), file=sys.stderr)
             sys.exit(1)

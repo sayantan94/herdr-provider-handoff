@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "title": "Switch between Claude Code and Codex",
   "place": "none",
   "overlay": { "width": 420 },
@@ -8,7 +8,7 @@
       "title": "Switch Claude Code ↔ Codex",
       "command": "mod.open",
       "args": { "name": "claude-codex-handoff" },
-      "words": "agent provider handoff continue switch"
+      "words": "agent provider handoff continue switch fork pair"
     }
   ]
 }

@@ -122,3 +122,55 @@ class HandoffTest(unittest.TestCase):
             hook, = group["hooks"]
             self.assertEqual(shlex.split(hook["command"])[1:],
                              [str(install.MOD / "handoff.py"), "record", provider])
+
+    def test_paired_cursor_excludes_previous_context_and_partial_lines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "session.jsonl"
+            session = dict(provider="claude", session="session", path=str(path))
+            def line(text):
+                return json.dumps(dict(type="user", message=dict(content=text))) + "\n"
+            path.write_text(line("Initial request"))
+            first = handoff.snapshot(session)
+            with path.open("a") as file:
+                file.write(line(first["task"]) + line("New request") + line("Incomplete")[:15])
+            second = handoff.snapshot(session, first["cursor"], True)
+            self.assertNotIn("Initial request", second["task"])
+            self.assertIn("New request", second["task"])
+            with path.open("a") as file:
+                file.write(line("Incomplete")[15:])
+            third = handoff.snapshot(session, second["cursor"], True)
+            self.assertIn("Incomplete", third["task"])
+            self.assertNotIn("New request", third["task"])
+            self.assertFalse(handoff.snapshot(session, third["cursor"], True)["task"])
+            path.write_text("")
+            with self.assertRaisesRegex(ValueError, "shortened"):
+                handoff.snapshot(session, third["cursor"], True)
+
+    def test_codex_return_skips_imported_prompt_and_duplicate_event(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rollout-now-session.jsonl"
+            session = dict(provider="codex", session="session", path=str(path))
+            prompt = self.excerpt("claude", [dict(type="user", message=dict(content="Original"))])
+            events = [dict(type="event_msg", payload=dict(type="user_message", message=text))
+                      for text in [prompt, prompt, "New task"]]
+            path.write_text("".join(json.dumps(event) + "\n" for event in events))
+            task = handoff.snapshot(session, paired=True)["task"]
+            self.assertNotIn("Original", task)
+            self.assertIn("New task", task)
+            self.assertIn("Original", handoff.snapshot(session)["task"])
+
+    def test_child_hook_saves_resume_id_on_origin(self):
+        payload = dict(hook_event_name="SessionStart", session_id="child",
+                       transcript_path="/tmp/child.jsonl")
+        info = dict(pid=42, parent="t1", created_ms=123, labels={
+            handoff.LAUNCH_LABEL: "claude", "herdr.handoff.origin": "pair-id",
+        })
+        reply = subprocess.CompletedProcess([], 0, stdout=json.dumps(info))
+        with patch.dict("os.environ", HC_TERMINAL_SOCKET="/tmp/hc.sock", HC_TERMINAL_ID="t2", clear=True), \
+             patch("sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode()))), \
+             patch.object(handoff.subprocess, "run", return_value=reply) as core:
+            handoff.record("claude")
+        command = core.call_args.args[0]
+        self.assertEqual(command[1:3], ["label", "t1"])
+        self.assertEqual(json.loads(command[-1].split("=", 1)[1]),
+                         dict(address="t2", created=123, session="child", origin="pair-id"))

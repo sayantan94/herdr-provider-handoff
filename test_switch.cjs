@@ -1,0 +1,105 @@
+// Exercise the real switcher and transcript reader without launching paid agents.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const test = require("node:test");
+
+test("pair, return, retry, fork and resume", async t => {
+  const folder = fs.mkdtempSync(join(tmpdir(), "herdr-test-"));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const pair = "herdr.handoff.pair";
+  const session = "herdr.handoff.session";
+  const tabs = new Map();
+  const launches = [], sends = [], actions = [];
+  let rejectSend = false;
+  function add(provider, id, task) {
+    const pid = tabs.size + 1;
+    const address = "t" + pid;
+    const path = join(folder, (provider === "codex" ? "rollout-now-" : "") + id + ".jsonl");
+    const tab = { address, pid, created_ms: pid, cwd: folder, state: "live", status: { state: "idle" },
+      program: { key: provider }, labels: { [session]: JSON.stringify({provider, pid, path, session: id}) } };
+    tabs.set(address, tab);
+    if (task) append(tab, task);
+    return tab;
+  }
+  function append(tab, text) {
+    const { provider, path } = JSON.parse(tab.labels[session]);
+    const entry = provider === "claude" ? { type: "user", message: { content: text } }
+      : { type: "event_msg", payload: { type: "user_message", message: text } };
+    fs.appendFileSync(path, JSON.stringify(entry) + "\n");
+  }
+  const api = {
+    View: class {}, spaces: () => [{id: "space"}], terminals: () => [...tabs.values()],
+    panes: () => [...tabs.keys()].map(terminal => ({ terminal })),
+    focused: () => ({space: "space"}), knownAgents: () => ["codex","claude"].map(key => ({key, installed:true, run:[key]})),
+    appHome: () => folder, props: () => ({}), closeOverlay() {}, run: (...args) => actions.push(args),
+    exec: (cmd, [, ...args]) => {
+      const result = spawnSync(cmd, ["mod/handoff.py", ...args], {encoding:"utf8"});
+      return {code: result.status, stdout: result.stdout, stderr: result.stderr};
+    },
+    hc: ([cmd, ...args]) => {
+      let result;
+      if (cmd === "get") result = tabs.get(args[0]);
+      else if (cmd === "run") {
+        const argv = args.slice(args.indexOf("--") + 1);
+        launches.push(argv);
+        result = add(argv[0], argv[2] || "new" + tabs.size, argv.at(-1).startsWith("Continue") ? argv.at(-1) : "");
+      } else if (cmd === "send") {
+        assert.deepEqual(args.slice(0,3), ["--json","--if","idle"]);
+        if (rejectSend) return { code:10, stderr:"" };
+        sends.push(args[4]);
+        append(tabs.get(args[3]), args[4]);
+      } else if (cmd === "label") {
+        tabs.get(args[0]).labels[pair] = args[1].slice(pair.length + 1);
+      } else assert.fail(cmd);
+      return {code:0, stdout: JSON.stringify(result)};
+    },
+  };
+  const source = fs.readFileSync("mod/main.js","utf8").replace(/^[\s\S]*?const version/, "const version")
+    .replace("export default class", "return class");
+  const Switcher = Function(...Object.keys(api), source)(...Object.values(api));
+  async function swap(tab, fork = false) {
+    const view = new Switcher();
+    view.source = {terminal:tab.address, space:"space"};
+    await view.switchAgent(view.prepare(), fork, {});
+  }
+  const a = add("claude","first","Initial request");
+  await swap(a);
+  const b = tabs.get("t2");
+  append(b,"Codex work");
+  await swap(b);
+  assert.equal(launches.length,1);
+  assert.deepEqual(actions.at(-1), ["pane.focus",{terminal:a.address}]);
+  assert.match(sends[0],/Codex work/);
+  assert.doesNotMatch(sends[0],/Initial request/);
+  await swap(a);
+  assert.equal(sends.length,1);
+  append(a,"More work");
+  const saved = a.labels[pair];
+  b.pid++;
+  await assert.rejects(swap(a), /paired tab changed/);
+  b.pid--;
+  b.status.state = "working";
+  await assert.rejects(swap(a),/busy/);
+  b.status.state = "idle";
+  rejectSend = true;
+  await assert.rejects(swap(a),/deliver/);
+  assert.equal(a.labels[pair],saved);
+  rejectSend = false;
+  await swap(a);
+  assert.match(sends[1],/More work/);
+  assert.doesNotMatch(sends[1],/Initial request|Codex work/);
+  const beforeFork = b.labels[pair];
+  await swap(b,true);
+  assert.equal(b.labels[pair],beforeFork);
+  assert.equal(tabs.get("t3").labels[pair],undefined);
+  assert.match(launches[1].at(-1), /Initial request/);
+  a.state = "finished";
+  await swap(b);
+  assert.deepEqual(launches[2],["claude","--resume","first"]);
+  b.state = "finished";
+  await swap(tabs.get("t4"));
+  assert.deepEqual(launches[3],["codex","resume","new1"]);
+});

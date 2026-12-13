@@ -1,8 +1,8 @@
 # Claude Code ↔ Codex for Herdr
 
-**v1.0.0** · macOS and Linux · Local terminals
+**v1.1.0** · macOS and Linux · Local terminals
 
-Switch agents without retyping the conversation. Herdr opens the other agent in a new tab in the same space and working directory. Your original tab stays open.
+Keep one Claude Code tab and one Codex tab for the same task. Switch back and forth with **⌘ Shift A** on macOS or **Ctrl Shift A** on Linux.
 
 ## Install
 
@@ -22,23 +22,30 @@ To update, run `git pull --ff-only` and then `python3 install.py` from the repos
 
 1. Focus a local Claude Code or Codex tab.
 2. Press **⌘ Shift A** on macOS or **Ctrl Shift A** on Linux. You can also search for **Switch Claude Code ↔ Codex** in the command palette.
-3. Review the direction and press **Enter**. The new agent waits for your next instruction.
+3. Press **Enter** to switch, or choose **Fork** to start an independent conversation.
+
+| Action | What happens |
+| --- | --- |
+| **Switch** for the first time | Opens the other agent in the same space and working directory and pairs the two tabs. |
+| **Switch** again | Returns to the paired tab with new messages since the last transfer from this side. If nothing changed, it just focuses the tab. |
+| **Fork** | Opens a separate tab with a fresh excerpt. The original pair stays linked. |
 
 ## How it works
 
 ```mermaid
 flowchart TD
-    A[Focus a tab and open the switcher] --> B{SessionStart label matches the running agent?}
-    B -->|Yes| C[Read the registered transcript]
-    B -->|No| D[Check the Claude session registry or open Codex rollout]
-    D -->|Found| C
-    D -->|Unclear| E[Resume the source session and retry]
-    C --> F{Saved messages?}
-    F -->|Yes| G[Extract the original request and recent messages]
-    F -->|No| H[Offer to start fresh]
-    G --> I[Open the other agent in a new tab]
-    H -->|Accept| I
+    A[Read the source transcript] --> B{Action}
+    B -->|Fork| C[Open an independent tab with an excerpt]
+    B -->|Switch| D{Paired tab available?}
+    D -->|Yes| E[Focus the paired tab and send any new context when idle]
+    D -->|Closed with saved session ID| F[Resume the paired session with new context]
+    D -->|No saved pair or session ID| G[Open the other agent with a fresh excerpt]
+    E --> H[Save the position in the source transcript]
+    F --> H
+    G --> H
 ```
+
+Herdr stores the pair and transcript positions in terminal labels. Each agent keeps its own history. The mod skips context that came from the paired agent. Closing both terminals ends the pairing. Tabs created before v1.1.0 start unpaired.
 
 **What gets shared** — The destination agent receives a text excerpt of up to about 8 KiB. Long messages may be shortened. Attachments, tool output, and provider-specific state stay in the original session.
 
@@ -49,3 +56,4 @@ flowchart TD
 | The shortcut does nothing | Use the command palette. The installer leaves existing key bindings in place. |
 | The mod cannot identify the session | Check that hooks are enabled, then resume the conversation in Herdr so the hook can register it. |
 | The mod offers a fresh tab | Send a message in the original tab first if you want to carry over context. |
+| The paired agent is busy or blocked | Finish its turn or dismiss its prompt, then switch again. The mod keeps unsent messages available for retry. |
