@@ -7,6 +7,7 @@ import {
 
 const titles = { claude: "Claude Code", codex: "Codex" };
 const sessionLabel = "herdr.handoff.session";
+const noHistory = 3;
 
 export default class Handoff extends View {
   init(_props, cx) {
@@ -15,6 +16,7 @@ export default class Handoff extends View {
     this.source = focused();
     this.busy = false;
     this.error = null;
+    this.emptyLabel = null;
   }
 
   prepare() {
@@ -46,26 +48,37 @@ export default class Handoff extends View {
     const input = this.prepare();
     if (input.error) return;
     const { destination, label, folder } = input;
+    const startFresh = label === this.emptyLabel;
     this.error = null;
     this.busy = true;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
+        let task = "";
+        if (!startFresh) {
+          const path = `${appHome()}/mods/claude-codex-handoff/handoff.py`;
+          const result = await exec("python3", [path, "read", label], { cwd: folder, timeout: 5000 });
+          if (result.code === noHistory) {
+            this.emptyLabel = label;
+            this.busy = false;
+            cx.notify();
+            return;
+          }
+          if (result.code !== 0 || !result.stdout.trim()) {
+            throw new Error(result.stderr.trim() || "Could not read the conversation.");
+          }
+          task = result.stdout;
+        }
         const available = await knownAgents({ on: null });
         const target = available.find(agent => agent.key === destination && agent.installed);
         if (!target) throw new Error(`${titles[destination]} is unavailable in Herdr.`);
-        const path = `${appHome()}/mods/claude-codex-handoff/handoff.py`;
-        const result = await exec("python3", [path, "read", label], { cwd: folder, timeout: 5000 });
-        if (result.code !== 0 || !result.stdout.trim()) {
-          throw new Error(result.stderr.trim() || "Could not read the conversation.");
-        }
         if (this.prepare().label !== label) {
           throw new Error("The source session changed. Open the switcher again.");
         }
         // Launch directly so an interactive shell's startup cannot consume the agent command.
         const launch = await hc(["run", "--json", "--bg", "--cwd", folder,
           "--parent", this.source.terminal, "--outlive-parent", "--no-notify",
-          "--", ...target.run, result.stdout]);
+          "--", ...target.run, ...(task ? [task] : [])]);
         if (launch.code !== 0) throw new Error(launch.stderr.trim() || `Could not start ${titles[destination]}.`);
         const started = JSON.parse(launch.stdout);
         if (!started.address) throw new Error("Herdr Core did not return the new terminal.");
@@ -93,7 +106,10 @@ export default class Handoff extends View {
       .text_size(12.5).font_medium().cursor_pointer().hover(style => style.opacity(0.88)).on_click(action)
       .child(text);
     const ready = Boolean(input.destination) && !this.busy;
-    const description = this.error ?? input.error ?? "Carry recent conversation into a new tab in this folder.";
+    const empty = input.label === this.emptyLabel;
+    const description = this.error ?? input.error ?? (empty
+      ? `${titles[input.provider]} has no saved conversation for this session. Start a fresh tab here, or send a message in ${titles[input.provider]} first.`
+      : "Carry recent conversation into a new tab in this folder.");
     return v_flex().id("provider-handoff").track_focus(this.handle).w_full().p(18).gap(12)
       .bg(t.popover).text_color(t.foreground)
       .on_key_down((event, cx) => {
@@ -105,8 +121,8 @@ export default class Handoff extends View {
       .child(div().text_size(12.5).text_color(t.muted).child(description))
       .child(h_flex().justify_end().gap(8)
         .child(button("handoff-cancel", "Close", false, () => closeOverlay(props().overlay)))
-        .when(this.busy, el => el.child(div().text_size(12.5).text_color(t.muted).child("Reading conversation…")))
-        .when(ready, el => el.child(button("handoff-continue", `Continue in ${titles[input.destination]}`, true,
+        .when(this.busy, el => el.child(div().text_size(12.5).text_color(t.muted).child("Preparing tab…")))
+        .when(ready, el => el.child(button("handoff-continue", empty ? `Start ${titles[input.destination]}` : `Continue in ${titles[input.destination]}`, true,
           (_event, cx) => this.submit(cx)))));
   }
 }

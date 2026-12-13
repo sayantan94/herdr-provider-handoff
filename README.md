@@ -1,4 +1,4 @@
-# Claude Code ↔ Codex for Herdr Desktop
+# 🔁 Claude Code ↔ Codex for Herdr Desktop
 
 Continue a Claude Code conversation in Codex, or a Codex conversation in Claude Code. The switch opens a tab in the same Herdr space and working directory. You can return to the original tab at any time.
 
@@ -16,6 +16,8 @@ The installer adds the mod, a shortcut if the key is free, and a SessionStart ho
 
 ## Switch
 
-Start or resume a Claude Code or Codex session inside Herdr Desktop. Press **⌘⇧Y** on macOS or **Ctrl+Shift+Y** on Linux, or search for **Switch Claude Code ↔ Codex** in the command palette. Choose **Continue** or press Enter.
+Start or resume a Claude Code or Codex session inside Herdr Desktop. Press **⌘⇧A** on macOS or **Ctrl+Shift+A** on Linux, or search for **Switch Claude Code ↔ Codex** in the command palette. Choose **Continue** or press Enter.
+
+If the source has no saved messages yet, the mod offers to start a fresh tab with the other provider.
 
 The new agent receives an excerpt with the original request and recent conversation text. Attachments, tool output, and provider-specific state stay with the original session. The mod supports local terminals.

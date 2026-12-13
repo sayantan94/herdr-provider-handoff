@@ -51,3 +51,13 @@ class HandoffTest(unittest.TestCase):
     def test_rejects_unrelated_transcript(self):
         with self.assertRaises(ValueError):
             handoff.validated_path("codex", "session", "/tmp/rollout-now-other.jsonl")
+
+    def test_missing_or_empty_transcript_has_no_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "session.jsonl"
+            marker = json.dumps(dict(provider="claude", session="session", path=str(path)))
+            with self.assertRaises(handoff.NoHistoryError):
+                handoff.read_prompt(marker)
+            path.touch()
+            with self.assertRaises(handoff.NoHistoryError):
+                handoff.read_prompt(marker)

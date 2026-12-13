@@ -26,6 +26,10 @@ INTERNAL_PREFIXES = (
 )
 
 
+class NoHistoryError(Exception):
+    """This session has no saved conversation to transfer."""
+
+
 def validated_path(provider, session, path):
     if provider not in {"claude", "codex"} or not isinstance(session, str):
         raise ValueError("Unsupported provider session.")
@@ -180,7 +184,7 @@ class History:
     def prompt(self):
         entries = ([self.original] if self.original else []) + [item for item, _ in self.recent]
         if not entries:
-            raise ValueError("There are no conversation messages to continue yet.")
+            raise NoHistoryError
         return PREFIX + '{"earlier_context_omitted":' + json.dumps(self.omitted) + ',"messages":[' + ",".join(entries) + "]}"
 
 
@@ -190,7 +194,11 @@ def read_prompt(marker):
     path = validated_path(provider, session["session"], session["path"])
     history = History()
     flags = os.O_RDONLY | os.O_NONBLOCK
-    with os.fdopen(os.open(path, flags), "rb") as file:
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError as error:
+        raise NoHistoryError from error
+    with os.fdopen(fd, "rb") as file:
         meta = os.fstat(file.fileno())
         if not stat.S_ISREG(meta.st_mode):
             raise ValueError("The provider transcript is not a regular file.")
@@ -214,6 +222,8 @@ if __name__ == "__main__":
             record(value)
         elif command == "read":
             sys.stdout.buffer.write(read_prompt(value).encode("utf-8", errors="replace"))
+    except NoHistoryError:
+        sys.exit(3)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as error:
         if command == "read":
             print(str(error), file=sys.stderr)

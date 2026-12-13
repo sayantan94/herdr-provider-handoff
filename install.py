@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parent
 HOME = Path.home()
 APP_HOME = Path(os.environ.get("HERDR_APP_HOME") or HOME / ".config/herdr-app").expanduser().resolve()
 MOD = APP_HOME / "mods" / NAME
-SHORTCUT = "cmd-shift-y" if sys.platform == "darwin" else "ctrl-shift-y"
+SHORTCUT = "cmd-shift-a" if sys.platform == "darwin" else "ctrl-shift-a"
+PREVIOUS_SHORTCUT = "cmd-shift-y" if sys.platform == "darwin" else "ctrl-shift-y"
 ACTION = f"mod.open:{NAME}"
 
 
@@ -81,6 +82,8 @@ def main():
     keys = read_object(keys_path)
     bindings = keys.setdefault("global", {})
     bindings.setdefault(SHORTCUT, ACTION)
+    if bindings[SHORTCUT] == ACTION and bindings.get(PREVIOUS_SHORTCUT) == ACTION:
+        del bindings[PREVIOUS_SHORTCUT]
     for name in ("mod.json", "main.js", "handoff.py"):
         write_atomic(MOD / name, (ROOT / "mod" / name).read_bytes())
     for provider, config in configs.items():
