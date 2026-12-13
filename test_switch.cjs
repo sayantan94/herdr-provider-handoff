@@ -31,8 +31,10 @@ test("pair, return, retry, fork and resume", async t => {
     fs.appendFileSync(path, JSON.stringify(entry) + "\n");
   }
   const api = {
-    View: class {}, spaces: () => [{id: "space"}], terminals: () => [...tabs.values()],
-    panes: () => [...tabs.keys()].map(terminal => ({ terminal })),
+    View: class {}, spaces: () => [{id: "space", name:"Workspace", tabs: [...tabs.keys()].map(id => ({
+      id, named:true, name:id === "t1" ? "Review design" : id,
+    }))}], terminals: () => [...tabs.values()],
+    panes: () => [...tabs.keys()].map(terminal => ({ terminal, tab:terminal })),
     focused: () => ({space: "space"}), knownAgents: () => ["codex","claude"].map(key => ({key, installed:true, run:[key]})),
     appHome: () => folder, props: () => ({}), closeOverlay() {}, run: (...args) => actions.push(args),
     exec: (cmd, [, ...args]) => {
@@ -67,6 +69,7 @@ test("pair, return, retry, fork and resume", async t => {
   }
   const a = add("claude","first","Initial request");
   await swap(a);
+  assert.deepEqual(actions.at(-1), ["tab.rename", {id:"t2", name:"Review design"}]);
   const b = tabs.get("t2");
   append(b,"Codex work");
   await swap(b);
@@ -93,6 +96,7 @@ test("pair, return, retry, fork and resume", async t => {
   assert.doesNotMatch(sends[1],/Initial request|Codex work/);
   const beforeFork = b.labels[pair];
   await swap(b,true);
+  assert.deepEqual(actions.at(-1), ["tab.rename", {id:"t3", name:"Workspace"}]);
   assert.equal(b.labels[pair],beforeFork);
   assert.equal(tabs.get("t3").labels[pair],undefined);
   assert.match(launches[1].at(-1), /Initial request/);

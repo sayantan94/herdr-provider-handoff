@@ -1,4 +1,4 @@
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
   appHome, closeOverlay, exec, focused, hc, knownAgents, panes,
@@ -71,6 +71,7 @@ export default class Handoff extends View {
     this.error = null;
     this.emptyLabel = null;
     this.emptyFork = false;
+    this.fork = false;
   }
 
   prepare() {
@@ -97,7 +98,11 @@ export default class Handoff extends View {
     }
     const folder = terminal.foreground?.cwd ?? terminal.cwd ?? source.cwd;
     if (!folder) return { error: "Herdr could not determine this session’s working directory." };
-    return { label, folder, provider, pair: parse(terminal.labels?.[pairLabel]), destination: provider === "claude" ? "codex" : "claude" };
+    const pane = panes().find(item => item.terminal === terminal.address);
+    const tab = space.tabs.find(item => item.id === (pane?.tab ?? source.tab));
+    const name = [tab?.named ? tab.name : null, pane?.name, terminal.name, space.name]
+      .find(value => value && !/^t[0-9]+$/.test(value) && value !== terminal.address);
+    return { label, folder, provider, name, pair: parse(terminal.labels?.[pairLabel]), destination: provider === "claude" ? "codex" : "claude" };
   }
 
   async switchAgent(input, fork, cx) {
@@ -159,7 +164,7 @@ export default class Handoff extends View {
         // Looking at a completed turn changes Herdr's "done" state to "idle".
         if (other.status.state === "done") run("pane.focus", { terminal: peer.address });
         const sent = await hc(["send", "--json", "--if", "idle", peer.address, task]);
-        if (sent.code !== 0) throw new Error(parse(sent.stderr)?.error?.message || "Could not deliver context. Retry when the paired agent is idle.");
+        if (sent.code !== 0) throw new Error(`Could not deliver context. Retry when ${titles[destination]} is idle.`);
       }
     } else {
       const target = (await knownAgents({ on: null })).find(agent => agent.key === destination && agent.installed);
@@ -172,14 +177,14 @@ export default class Handoff extends View {
       }
       if (task) args.push(task);
       const launch = await hc(["run", "--json", "--bg", "--cwd", folder,
-        "--parent", address, "--outlive-parent", "--no-notify",
+        ...(fork ? ["--no-parent"] : ["--parent", address, "--outlive-parent"]), "--no-notify",
         "--label", `${launchLabel}=${destination}`,
         ...(fork ? [] : ["--label", `herdr.handoff.origin=${next.id}`]), "--", ...args]);
-      if (launch.code !== 0) throw new Error(launch.stderr.trim() || `Could not start ${titles[destination]}.`);
+      if (launch.code !== 0) throw new Error(`Could not start ${titles[destination]}.`);
       const started = JSON.parse(launch.stdout);
       if (!started.address) throw new Error("Herdr Core did not return the new terminal.");
       for (let attempts = 0; !terminals().some(item => item.address === started.address && item.state === "live"); attempts++) {
-        if (attempts === 30) throw new Error(`Herdr hasn't registered terminal ${started.address} yet.`);
+        if (attempts === 30) throw new Error(`Herdr is still opening the ${titles[destination]} tab.`);
         await new Promise(resolve => cx.timer.after(100, () => resolve()));
       }
       next[destination] = { ...(resume ? { ...peer, session: resume } : {}), ...endpoint(await inspect(started.address), destination) };
@@ -193,6 +198,18 @@ export default class Handoff extends View {
       for (const terminal of [address, targetAddress]) {
         const saved = await hc(["label", terminal, marker]);
         if (saved.code !== 0) throw new Error("Switched tabs, but Herdr could not save the pair.");
+      }
+    }
+    // terminal.keep attaches the new tab asynchronously. Never rename a reused tab.
+    if (!live && input.name) {
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const pane = panes().find(item => item.terminal === targetAddress);
+        const tab = spaces().find(item => item.id === this.source.space)?.tabs.find(item => item.id === pane?.tab);
+        if (tab) {
+          if (!tab.named || tab.name === targetAddress) run("tab.rename", {id: tab.id, name: input.name});
+          break;
+        }
+        await new Promise(resolve => cx.timer.after(100, () => resolve()));
       }
     }
     closeOverlay(props().overlay);
@@ -219,32 +236,48 @@ export default class Handoff extends View {
   render() {
     const input = this.prepare();
     const t = theme();
-    const button = (id, text, primary, action) => h_flex().id(id).h(32).px(13).items_center()
-      .rounded(8).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
-      .text_size(12.5).font_medium().cursor_pointer().hover(style => style.opacity(0.88)).on_click(action)
-      .child(text);
-    const ready = Boolean(input.destination) && !this.busy;
     const empty = input.label === this.emptyLabel;
-    const description = this.error ?? input.error ?? (empty
-      ? `${titles[input.provider]} has no saved conversation for this session. Start a fresh tab here, or send a message in ${titles[input.provider]} first.`
-      : input.pair
-        ? "Switch sends new messages to your paired session. Fork opens an independent tab."
-        : "Switch creates a paired tab. Fork opens an independent tab with the same context.");
-    return v_flex().id("provider-handoff").track_focus(this.handle).w_full().p(18).gap(12)
-      .bg(t.popover).text_color(t.foreground)
+    const selected = empty ? this.emptyFork : this.fork;
+    const ready = Boolean(input.destination) && !this.busy;
+    const agent = titles[input.destination];
+    const close = () => closeOverlay(props().overlay);
+    const row = (fork, title, detail) => h_flex()
+      .id(fork ? "handoff-fork" : "handoff-switch").px(9).py(8).gap(10).rounded(7)
+      .items_center().cursor_pointer().bg(selected === fork ? t.selected : t.popover)
+      .hover(style => style.bg(t.hover)).on_click((_, cx) => this.submit(cx, fork))
+      .child(svg(fork ? "mods/workspace-chrome/branch.svg" : `icons/${input.destination}.svg`)
+        .size(15).text_color(t.foreground))
+      .child(v_flex().flex_1().gap(3)
+        .child(div().font_medium().child(title))
+        .child(div().text_size(11.5).text_color(t.muted).child(detail)))
+      .child(div().text_size(11).text_color(t.dim).child(selected === fork ? "Enter" : ""));
+    return v_flex().id("provider-handoff").track_focus(this.handle).w_full().p(5)
+      .bg(t.popover).text_color(t.foreground).text_size(12.8)
       .on_key_down((event, cx) => {
-        if (event.key === "enter" && ready) { cx.stop_propagation(); this.submit(cx, empty && this.emptyFork); }
+        if (event.key === "escape") close();
+        else if (event.key === "enter" && ready) this.submit(cx, selected);
+        else if (ready && !empty && ["up", "down"].includes(event.key)) {
+          this.fork = !this.fork;
+          cx.notify();
+        } else return;
+        cx.stop_propagation();
       })
-      .child(div().text_size(16).font_semibold().child(input.destination
-        ? `${titles[input.provider]} → ${titles[input.destination]}`
-        : "Switch Claude Code ↔ Codex"))
-      .child(div().text_size(12.5).text_color(t.muted).child(description))
-      .child(h_flex().items_center().gap(8)
-        .child(div().flex_1().text_size(11).text_color(t.muted).child(`v${version}`))
-        .child(button("handoff-cancel", "Close", false, () => closeOverlay(props().overlay)))
-        .when(this.busy, el => el.child(div().text_size(12.5).text_color(t.muted).child("Preparing tab…")))
-        .when(ready && !empty, el => el.child(button("handoff-fork", "Fork", false, (_event, cx) => this.submit(cx, true))))
-        .when(ready, el => el.child(button("handoff-continue", empty ? (this.emptyFork ? "Fork fresh" : "Start fresh") : "Switch", true,
-          (_event, cx) => this.submit(cx, empty && this.emptyFork)))));
+      .child(h_flex().px(9).py(7).items_center().gap(8).text_size(11).text_color(t.dim)
+        .child(div().flex_1().truncate().child(input.name || "Switch agent"))
+        .child(div().child(`v${version}`)))
+      .when(Boolean(this.error || input.error), el => el.child(div().px(9).py(7).text_color(t.muted)
+        .child(this.error || input.error)))
+      .when(this.busy, el => el.child(div().px(9).py(7).text_color(t.muted).child("Preparing tab…")))
+      .when(ready && empty, el => el.child(row(selected, selected ? "Fork without history" : "Start a fresh pair",
+        `No saved messages yet. Open ${agent} without context.`)))
+      .when(ready && !empty, el => el
+        .child(row(false, `Switch to ${agent}`, input.pair
+          ? "Return to the paired session with new messages."
+          : "Pair these tabs for future switches."))
+        .child(row(true, `Fork into a new ${agent} tab`, "Copy context once and continue independently.")))
+      .child(div().h(1).mx(4).my(5).bg(t.border))
+      .child(h_flex().id("handoff-close").px(9).h(28).rounded(7).items_center()
+        .cursor_pointer().hover(style => style.bg(t.selected)).on_click(close)
+        .child(div().flex_1().child("Close")).child(div().text_size(11).text_color(t.dim).child("Esc")));
   }
 }
