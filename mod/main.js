@@ -1,4 +1,4 @@
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
   appHome, closeOverlay, exec, focused, hc, knownAgents, panes,
@@ -346,8 +346,9 @@ export default class Handoff extends View {
       .id(fork ? "handoff-fork" : "handoff-switch").px(8).h(31).gap(9).rounded(7)
       .items_center().cursor_pointer().bg(selected === fork ? t.selected : t.popover)
       .hover(style => style.bg(t.hover)).on_click((_, cx) => this.submit(cx, fork))
-      .child(svg(fork ? "mods/workspace-chrome/branch.svg" : `icons/${input.destination}.svg`)
-        .size(14).flex_none().text_color(t.muted))
+      .child(!fork && input.destination === "codex"
+        ? image("icons/codex.svg").size(14).flex_none()
+        : svg(fork ? "mods/workspace-chrome/branch.svg" : "icons/claude.svg").size(14).flex_none().text_color(t.muted))
       .child(div().flex_1().child(title))
       .child(div().text_size(11).text_color(t.dim).child(selected === fork ? "Enter" : ""));
     return v_flex().id("provider-handoff").track_focus(this.handle).w_full().p(5)

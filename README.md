@@ -1,8 +1,10 @@
 # Claude Code ↔ Codex for Herdr
 
-**v1.3.0** · macOS and Linux · Local terminals
+Start a task in Claude Code, ask Codex for a second opinion, then switch back with the new messages. Herdr keeps the same two tabs paired. Use **Fork** when you want to explore another approach independently.
 
-Keep one Claude Code tab and one Codex tab for the same task. Switch back and forth with **⌘ Shift A** on macOS or **Ctrl Shift A** on Linux.
+![Herdr demo showing Switch to Codex, workspace permissions, the return to Claude Code and an independent fork](media/handoff.gif)
+
+**v1.3.1** · [Install](#install) · [10-second demo with sample data](media/handoff.mp4) · [Live switcher screenshot](media/switcher.png)
 
 ## Install
 
@@ -25,7 +27,22 @@ To update, run `git pull --ff-only` and then `python3 install.py` from the repos
 3. Press **Enter** to switch, or use **↓** then **Enter** to fork into an independent tab. **Esc** closes the menu.
 4. When opening or resuming an agent, select a permission mode and press **Enter**. **Esc** returns to the action menu. Switching to a running tab keeps its existing permissions.
 
-### Permission modes
+<details>
+<summary>See the switcher in Herdr Desktop</summary>
+
+![Live Herdr switcher in a Codex tab named Fix checkout timeout, showing Switch to Claude Code and Fork into a separate tab](media/switcher.png)
+
+</details>
+
+| Action | What happens |
+| --- | --- |
+| **Switch** for the first time | Opens the other agent in the same space and working directory and pairs the two tabs. |
+| **Switch** again | Returns to the paired tab with new messages since the last transfer from this side. If nothing changed, it just focuses the tab. |
+| **Fork** | Opens a separate tab with a fresh excerpt. The original pair stays linked. |
+
+New tabs inherit the original session name. The mod uses a custom tab name first, then the live session title. Without either, Herdr shows the destination agent and follows its live title. Switching back preserves any name you gave the paired tab.
+
+## Permission modes
 
 **Use configured defaults** leaves the provider’s settings unchanged. Each launch starts with this option selected.
 
@@ -37,14 +54,6 @@ To update, run `git pull --ff-only` and then `python3 install.py` from the repos
 **Unrestricted modes require confirmation each time.** Codex YOLO (`--yolo`) disables sandboxing and approvals. Claude Code’s Skip permissions (`--dangerously-skip-permissions`) bypasses permission checks. Use these only in an isolated environment you trust.
 
 Codex’s read-only and workspace-write options use on-request approvals. Available modes depend on the installed CLI and your organization’s settings.
-
-New tabs inherit the original session name. The mod uses a custom tab name first, then the live session title. Without either, Herdr shows the destination agent and follows its live title. Switching back preserves any name you gave the paired tab.
-
-| Action | What happens |
-| --- | --- |
-| **Switch** for the first time | Opens the other agent in the same space and working directory and pairs the two tabs. |
-| **Switch** again | Returns to the paired tab with new messages since the last transfer from this side. If nothing changed, it just focuses the tab. |
-| **Fork** | Opens a separate tab with a fresh excerpt. The original pair stays linked. |
 
 ## How it works
 
@@ -63,7 +72,9 @@ flowchart TD
 
 Herdr stores the pair and transcript positions in terminal labels. Each agent keeps its own history. The mod skips context that came from the paired agent. Closing both terminals ends the pairing. Tabs created before v1.1.0 start unpaired.
 
-**What gets shared** — The destination agent receives a text excerpt of up to about 8 KiB. Long messages may be shortened. Attachments, tool output, and provider-specific state stay in the original session.
+### What gets shared
+
+The first handoff includes the original request and recent messages. Later switches send new messages from the source tab. Each excerpt is limited to about 8 KiB. Long messages may be shortened. Attachments, tool output, and provider-specific state stay in the original session.
 
 For Codex tabs without a registered transcript, the mod checks for an open rollout file. If a shared Codex service owns it, the mod checks for a single active transcript in the working directory and matches recent assistant text against the tab locally. Terminal screen text is never added to the handoff.
 
