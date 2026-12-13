@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
-  appHome, closeOverlay, exec, focused, hc, knownAgents,
+  appHome, closeOverlay, exec, focused, hc, knownAgents, panes,
   props, run, spaces, terminals, theme,
 } from "herdr";
 
@@ -10,11 +10,35 @@ const sessionLabel = "herdr.handoff.session";
 const launchLabel = "herdr.handoff.launch";
 const noHistory = 3;
 
+function sourceForWindow() {
+  const current = focused();
+  if (current?.terminal && terminals().some(item => item.address === current.terminal && item.state === "live")) {
+    return current;
+  }
+  const allSpaces = spaces();
+  const space = allSpaces.find(item => item.id === current?.space) ?? allSpaces.find(item => item.active);
+  const tab = space?.tabs.find(item => item.id === current?.tab) ?? space?.tabs.find(item => item.active);
+  if (!tab) return null;
+  const tabPanes = panes().filter(pane => pane.tab === tab.id && pane.terminal);
+  const pane = tabPanes.find(item => item.pane === current?.pane || item.focused)
+    ?? (tabPanes.length === 1 ? tabPanes[0] : null);
+  return pane ? { space: space.id, terminal: pane.terminal, cwd: pane.cwd } : null;
+}
+
+function providerForTerminal(terminal) {
+  const pane = panes().find(item => item.terminal === terminal.address);
+  for (const program of [terminal.report?.app, terminal.program?.key, pane?.app, pane?.program?.key]) {
+    if (program === "claude-code" || program === "claude") return "claude";
+    if (program === "codex") return "codex";
+  }
+  return null;
+}
+
 export default class Handoff extends View {
   init(_props, cx) {
+    this.source = sourceForWindow();
     this.handle = cx.focus_handle();
     this.handle.focus();
-    this.source = focused();
     this.busy = false;
     this.error = null;
     this.emptyLabel = null;
@@ -28,10 +52,9 @@ export default class Handoff extends View {
       return { error: "Focus a running Claude Code or Codex session first." };
     }
     if (space.machine) return { error: "This mod runs on local sessions." };
-    const program = terminal.program?.key ?? source.agent;
-    const provider = program === "claude-code" ? "claude" : program;
-    if (provider !== "claude" && provider !== "codex") {
-      return { error: "Focus a running Claude Code or Codex session first." };
+    const provider = providerForTerminal(terminal);
+    if (!provider) {
+      return { error: "The selected pane is not running Claude Code or Codex." };
     }
     let label = terminal.labels?.[sessionLabel];
     let session;
